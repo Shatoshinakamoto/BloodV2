@@ -91,6 +91,11 @@
 //   blinding). Update downstream `Dep` / `Grant` entries for `crypto.awslc` to
 //   include `caps: [.Random]`; `crypto.awslc.Live` does not add
 //   `std.sys.Random` to `needs`.
+// - `--target wasm32-wasip2` and other non-`wasip1` numbered WASI triples
+//   (such as `wasm32-wasip3`, `wasm32-wasip0`, `wasm32-wasi1`, and
+//   `wasm32-wasi2`) are now rejected as unrecognized instead of silently
+//   aliasing to `wasm32-wasip1`. Use `wasm32-wasip1`, `wasm32-wasi`, `wasi`,
+//   `wasip1`, `wasm32-unknown-wasip1`, or `wasm32-unknown-wasi` instead.
 
 Migration {
     schema_version: 1
