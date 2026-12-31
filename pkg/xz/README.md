@@ -25,16 +25,34 @@ Decoding is in-memory and bounded: memory is proportional to decoded output plus
 
 Refused explicitly with named `Error` variants: unknown check IDs (`UnsupportedCheck`), filter chains with anything other than one LZMA2 filter such as Delta or BCJ (`UnsupportedFilter`), dictionary caps (`DictionaryTooLarge`), output caps (`OutputTooLarge`), block caps (`TooManyBlocks`), declared/actual size mismatches (`SizeMismatch`), index/footer agreement (`IndexMismatch`, `FooterMismatch`), header/block/index/footer CRCs, block/buffer truncation (`Truncated`), malformed framing/VLIs (`Malformed`), corrupt LZMA2 streams (`Corrupt`), integrity mismatches (`ChecksumMismatch`), bad magic (`BadMagic`, `BadFooterMagic`), and trailing bytes/padding (`TrailingData`).
 
-Not supported: streaming decode (input must be in memory), building filter chains (Delta/BCJ), XZ streams larger than the caller's limits, or LZMA1 (`.lzma`) containers.
+Not supported: streaming decode (input must be in memory), decoding filter chains (Delta/BCJ), XZ streams larger than the caller's limits, or LZMA1 (`.lzma`) containers.
 
 ## Encoder
 
 ```blood
 let archive: Vec<u8> = xz.compress(input)
-let archive_crc32: Vec<u8> = xz.compress_with(input, xz.EncodeOptions { check: xz.Check.Crc32 })
+let archive_crc32: Vec<u8> = xz.compress_with(input, xz.EncodeOptions { check: xz.Check.Crc32 })?
+let filtered: xz.BlockFilters = xz.BlockFilters.from_filters([
+    xz.Filter.delta(4u32)?,
+    xz.Filter.bcj(xz.Bcj.X86, 0u32)?,
+])?
+let multi: xz.EncodeOptions = xz.EncodeOptions {
+    check: xz.Check.Sha256,
+    lzma: xz.preset(6u64)?,
+    block_size: .Some(1_048_576u64),
+    filters: filtered,
+    header: xz.BlockHeaderMode.Sized,
+}
+let framed: Vec<u8> = xz.compress_with(input, multi)?
 ```
 
-`compress` / `compress_with(input, options: EncodeOptions)` emit valid XZ streams with real LZMA2 compression and stored fallback. All four checks are available via `EncodeOptions.check` (default `CRC64`), in a single block with index, footer, and block padding. They use XZ Utils 5.8.4 preset 0 (256 KiB dictionary, HC3 match finder, fast mode, nice length 128, `lc=3, lp=0, pb=2`), matching the previous 256 KiB dictionary window and speed tier. `LzmaOptions {}` itself defaults to preset 6 (8 MiB dictionary, BT4 match finder, normal mode, nice length 64) for raw encoding calls.
+`compress(input)` stays infallible: one block for non-empty input with CRC64, LZMA2 preset 6, a sized header, and no prefix filters; inputs of 1–8 bytes and inputs above 4 GiB emit stored chunks in that block. `compress_with(input, options: EncodeOptions) -> Vec<u8> fails { EncodeError }` validates options, filters, block sizes, and framing and returns named `EncodeError` variants: `InvalidOptions(LzmaOptions.Error)`, `InvalidFilters(Filter.Error)`, `InvalidBlockSize`, `InvalidSplits`, `InvalidIndexSize`, `InvalidHeaderMode`. `EncodeError.InvalidOptions(.InputTooLarge)` also refuses a single block above 4,294,967,295 bytes, so split larger inputs with `block_size`.
+
+`EncodeOptions` defaults (`EncodeOptions.default()` / `EncodeOptions {}`): `check: Check.Crc64`, `lzma: LzmaOptions {}` (preset 6), `block_size: .None` (one block for non-empty input; `.Some(n)` splits non-empty input into independently encoded blocks of at most `n` bytes; `.Some(0)` fails `InvalidBlockSize`), `filters: BlockFilters.default()`, and `header: BlockHeaderMode.Sized`. `EncodeOptions` is not `Copy` (exceeds the 64-byte copy limit); `LzmaOptions`, `BlockFilters`, and the enums stay `Copy`. Existing `EncodeOptions { check: ... }` literals keep compiling; update exhaustive patterns without `..`.
+
+Multi-block framing pieces are public: `encode_stream_header(check) -> [u8; 12]`, `encode_block(input, options) -> EncodedBlock fails { EncodeError }`, and `encode_stream_trailer(blocks: [BlockRecord], check) -> Vec<u8>` assemble a stream from independent blocks; `EncodedBlock` carries `bytes` and `info: BlockRecord { unpadded_size, uncompressed_size }`. `BlockHeaderMode` selects `Unsized` (xz `-T1`, sizes omitted), `Sized` (default, sizes included with minimal padding), or `Reserved` (sizes included with xz multithreaded `-T0/-TN` reserved header space based on `block_size` or the LZMA2 dictionary size).
+
+`BlockFilters.from_filters(filters)` accepts up to three Delta/BCJ prefix filters before LZMA2 (which is appended automatically) and returns a `Copy` `BlockFilters`; `BlockFilters.len(filters)` reports its count and `BlockFilters.default()` is the empty constructor (its fields are private). `Filter.delta(distance)` accepts 1..=256, `Filter.bcj(kind, start_offset)` requires architecture alignment, and `Filter.lzma2(prop)` accepts 0..40; invalid properties, alignments, chains, or transforms fail `Filter.Error`. Checks cover the original uncompressed bytes even when prefix filters transform the payload.
 
 ```blood
 let opts: xz.LzmaOptions = xz.preset(6u64)?
@@ -55,7 +73,7 @@ let alone: Vec<u8> = xz.encode_lzma_alone(input, opts)?
 
 ## Tests
 
-`pkg/xz/xz_tests.blood` embeds real XZ Utils 5.8.4 fixtures: empty and stored streams, CRC64/CRC32/None/SHA-256, compressed LZMA2, multi-chunk state continuation over 3 MB output, 3-block indexes, non-default `lc=0, lp=2, pb=1`, malformed/truncated/limit cases, encoder compression/fallback roundtrips across chunk boundaries and checks, dictionary-continuity and rep-distance/reset-after-stored-chunk tests, and a byte truncation plus single-bit-flip sweep. `pkg/xz/preset_tests.blood` covers the preset table, option validation, dictionary rounding, and raw LZMA2/LZMA1/LZMA_Alone roundtrips across presets, match finders, contexts, dictionary sizes, and adaptive chunking. External verification also covered 70 KiB–3 MB raw/compressed/mixed streams, 46-block files, all checks, and `xz -t` / `xz -dc` on encoder output for repeated text, prose, binary runs, patterned/mixed data, chunk-boundary sizes, and random fallback.
+`pkg/xz/xz_tests.blood` embeds real XZ Utils 5.8.4 fixtures: empty and stored streams, CRC64/CRC32/None/SHA-256, compressed LZMA2, multi-chunk state continuation over 3 MB output, 3-block indexes, non-default `lc=0, lp=2, pb=1`, malformed/truncated/limit cases, encoder compression/fallback roundtrips across chunk boundaries and checks, dictionary-continuity and rep-distance/reset-after-stored-chunk tests, and a byte truncation plus single-bit-flip sweep. `pkg/xz/preset_tests.blood` covers the preset table, option validation, dictionary rounding, and raw LZMA2/LZMA1/LZMA_Alone roundtrips across presets, match finders, contexts, dictionary sizes, and adaptive chunking. `pkg/xz/encode_tests.blood` covers multiblock framing and explicit split assembly, prefix filter properties/order and original-data checks, defaults/validation/`EncodeOptions` clone equality, and sized/unsized/reserved block headers. External verification also covered 70 KiB–3 MB raw/compressed/mixed streams, 46-block files, all checks, and `xz -t` / `xz -dc` on encoder output for repeated text, prose, binary runs, patterned/mixed data, chunk-boundary sizes, and random fallback.
 
 ```sh
 blood check pkg/xz/
