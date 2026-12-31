@@ -175,7 +175,7 @@ test "XZ prefix filters serialize properties and checks cover original data" {
     ]
     let filters: BlockFilters = BlockFilters.from_filters(prefix)?
     assert BlockFilters.len(filters) == 3u64
-    assert BlockFilters.len(BlockFilters.default()) == 0u64
+    assert BlockFilters.len(BlockFilters.empty()) == 0u64
     let opts: EncodeOptions = EncodeOptions {
         check: Check.Crc32, lzma: lz, filters: filters,
     }
@@ -248,7 +248,7 @@ test "XZ encoder validation, defaults, and EncodeOptions clone" {
         check: Check.Crc64,
         lzma: LzmaOptions {},
         block_size: .None,
-        filters: BlockFilters.default(),
+        filters: BlockFilters.empty(),
         header: BlockHeaderMode.Sized,
     }
     assert defaults == explicit

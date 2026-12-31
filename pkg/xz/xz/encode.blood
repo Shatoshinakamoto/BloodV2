@@ -22,8 +22,9 @@ pub struct BlockFilters {
     priv f2: Option<Filter> = .None,
 }
 
-/// Empty prefix-filter list (the default for EncodeOptions.filters).
-pub fn BlockFilters.default() -> BlockFilters {
+/// Empty prefix-filter list (the default for EncodeOptions.filters; fields are private, so
+/// callers construct an empty set through this method).
+pub fn BlockFilters.empty() -> BlockFilters {
     BlockFilters {}
 }
 
@@ -97,7 +98,7 @@ pub struct EncodeOptions {
     /// .Some(0) is refused.
     pub block_size: Option<u64> = .None
     /// Validated Delta/BCJ prefix filters before LZMA2.
-    pub filters: BlockFilters = BlockFilters.default()
+    pub filters: BlockFilters = BlockFilters.empty()
     /// Block header layout.
     pub header: BlockHeaderMode = BlockHeaderMode.Sized
 }
@@ -112,9 +113,6 @@ pub enum EncodeError {
     InvalidOptions(LzmaOptions.Error)
     InvalidFilters(Filter.Error)
     InvalidBlockSize
-    InvalidSplits
-    InvalidIndexSize
-    InvalidHeaderMode
 }
 
 /// XZ index record for one block.
