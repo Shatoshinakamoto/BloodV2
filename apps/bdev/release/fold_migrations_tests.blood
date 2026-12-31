@@ -93,11 +93,11 @@ test "release-fold-migrations parses flags, pins BLOOD_TOOLCHAIN=local, and forw
         let (rc3, out3, err3) = provide {
             FoldExecProbe(
                 "./bin/blood",
-                ["rewrite", "--fold-migration", "1.2.3", "-o=-out.blood", "--", dash_dir],
+                ["rewrite", "--fold-migration", "2027.1.1", "-o=-out.blood", "--", dash_dir],
                 FoldProbeReply { code: 1u8, stderr: "error: stale\n" },
             )
         } {
-            run_fold_captured(["release-fold-migrations", "--version=1.2.3", "--blood", "./bin/blood", "--root=-repo", "--out=-out.blood"])
+            run_fold_captured(["release-fold-migrations", "--version=2027.1.1", "--blood", "./bin/blood", "--root=-repo", "--out=-out.blood"])
         }
         assert rc3 == 1u8 && out3 == "" && err3 == "error: stale\n"
 
@@ -120,6 +120,7 @@ test "release-fold-migrations parses flags, pins BLOOD_TOOLCHAIN=local, and forw
             ["release-fold-migrations", "--version", "v0.0.30"],
             ["release-fold-migrations", "--version", "0.0.30-rc.1"],
             ["release-fold-migrations", "--version", "0.0.01"],
+            ["release-fold-migrations", "--version", "2027.01.1"],
             ["release-fold-migrations", "--version", "0.0.30", "--apply", "--out", "x.blood"],
             ["release-fold-migrations", "--version", "0.0.30", "--out", ""],
             ["release-fold-migrations", "--version", "0.0.30", "--out="],

@@ -404,7 +404,7 @@ priv fn ci_api_report_migration_missing(rendered: str, mig_text: str, label: str
     if missing.len() == 0u64 { return .Ok(missing) }
     std.sys.Stdio.eprintln("api-diff: ${missing.len()} undocumented removed/changed symbol(s) in ${label}:")
     for sym in missing { std.sys.Stdio.eprintln("  - ${sym}") }
-    std.sys.Stdio.eprintln("  fix: add a .Note/.Rename rule with a concrete qualified symbol (put explicit Owner.* globs in a .Note message or header // - bullet; use // - when reverting an unreleased change) in an unreleased releases/migrations/to-<next>.blood or releases/migrations/to-<next>.d/<slug>.blood")
+    std.sys.Stdio.eprintln("  fix: add a .Note/.Rename rule with a concrete qualified symbol (put explicit Owner.* globs in a .Note message or header // - bullet; use // - when reverting an unreleased change) in an unreleased releases/migrations/to-<next>.blood or releases/migrations/to-<next>.d/<slug>.blood (fold before release staging with blood-dev release-fold-migrations)")
     .Ok(missing)
 }
 

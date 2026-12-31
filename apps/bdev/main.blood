@@ -170,7 +170,7 @@ pub enum Cmd {
         root: Option<str>,
         @cli.Command(help: "Blood compiler binary (default: BLOOD env var, else blood[.exe])", value_name: "BIN")
         blood: Option<str>,
-        @cli.Command(help: "Write to-X.Y.Z.blood in place and remove folded to-X.Y.Z.d/ fragments")
+        @cli.Command(help: "Write to-X.Y.Z.blood in place and remove folded to-X.Y.Z.d/ fragments (Linux/macOS)")
         apply: bool,
         @cli.Command(help: "Write folded migration to PATH without modifying releases/migrations", value_name: "PATH")
         out: Option<str>,

@@ -353,7 +353,7 @@ priv fn kz_check_breaking_with(
         t.out.push("  ${bdev_escape_diag(line)}\n")
         shown += 1u64
     }
-    t.out.push("  fix: add a .Note/.Rename rule (or a header // - bullet for non-symbol changes) to releases/migrations/to-<next>.blood or releases/migrations/to-<next>.d/<slug>.blood\n")
+    t.out.push("  fix: add a .Note/.Rename rule (or a header // - bullet for non-symbol changes) to releases/migrations/to-<next>.blood or releases/migrations/to-<next>.d/<slug>.blood (fold before release staging with blood-dev release-fold-migrations)\n")
     .Some(())
 }
 

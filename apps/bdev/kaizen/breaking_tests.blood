@@ -19,6 +19,9 @@ test "kz_migration_version and kz_extract_diff_added_lines handle boundaries and
     assert kz_migration_version("releases/migrations/to-0.0.30.d/a0.blood") == .Some("0.0.30")
     assert kz_migration_version("releases/migrations/to-0.0.30.d/jwt-verify.blood") == .Some("0.0.30")
     assert kz_migration_version("releases/migrations/to-1.2.3.d/${slug61}.blood") == .Some("1.2.3")
+    assert kz_migration_version("releases/migrations/to-2027.1.1.d/jwt-verify.blood") == .Some("2027.1.1")
+    assert kz_migration_version("releases/migrations/to-2027.1.1.blood") == .Some("2027.1.1")
+    assert classify_migration_path("releases/migrations/to-2027.01.1.d/aa.blood") is .Ignore
     for bad in [
         "releases/migrations/to-0.0.30.d",
         "releases/migrations/to-0.0.30.d/a.blood",
