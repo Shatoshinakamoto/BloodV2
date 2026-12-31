@@ -1,6 +1,12 @@
 /// Regression tests for `ViewEscapes` hints on `linear struct` field reads and `move` parameters.
 namespace blood.own
 
+priv fn lfd_has_linear_field(d: blood.Diag) -> bool {
+    pd_has_tag(d.args, "linear_field_shape")
+        || d.args.any({ a => a is .Word { text } && text == "linear_field" })
+        || blood.drive_core.decode_access_cause(d).linear_field is .Some
+}
+
 priv fn lfd_render(d: blood.Diag, pres: blood.Presentation) -> (str, str) {
     let names = blood.drive_core.slot_names_of(.Some(pres.clone()))
     let row = blood.drive_core.diag_row(.Rejected { diags: [d.clone()] }, names)
@@ -16,10 +22,20 @@ test "view_escapes explains linear struct destructuring and skips move hint on m
         pub linear struct Outer { inner: Plain }
         pub struct Wrap { tok: Token }
         pub linear struct Holder { tok: Token }
+        pub struct Held { w: view str }
+        pub struct Lexer { pos: u64 }
+        pub struct Session { id: u64 }
+        pub linear struct Session.Tok { text: str }
+        pub fn peek(x: str) -> u64 { 0 }
         """
     let ns = blood.resolve.spec_names([
-        "p.Token", "p.Pair", "p.Plain", "p.Outer", "p.Wrap", "p.Holder", "std.Option",
+        "p.Token", "p.Pair", "p.Plain", "p.Outer", "p.Wrap", "p.Holder",
+        "p.Held", "p.Lexer", "p.Session", "p.Session.Tok", "p.peek", "std.Option",
     ])
+    let inner_esc = "fn bad() -> view str { let s = { let t = Token { text: \"hi\" }; t.text };"
+    let inner_esc_fn = "${inner_esc} let _ = peek(s); \"ok\" }"
+    let held_if = "fn bad(b: bool) -> Held { if b { let t = Token { text: \"hi\" };"
+    let held_if_fn = "${held_if} let s = t.text; Held { w: s } } else { Held { w: \"ok\" } } }"
     // (tag, fn_decl, want_msg, want_hint, forbid_hint, expect_move_param)
     let cases: Vec<(str, str, str, str, str, bool)> = [
         ("tok_plain", "fn bad(move t: Token) -> str { t.text }",
@@ -28,15 +44,31 @@ test "view_escapes explains linear struct destructuring and skips move hint on m
         ("tok_let", "fn bad(move t: Token) -> str { let s = t.text; s }",
             "cannot partially move field `text` out of a `linear struct`",
             "`let Token { text } = t`", "from { t }", true),
+        ("tok_let_plain", "fn bad(move t: Token) -> Plain { let s = t.text; Plain { text: s } }",
+            "cannot partially move field `text` out of a `linear struct`",
+            "`let Token { text } = t`", "take `move`", true),
         ("tok_if", "fn bad(move t: Token, b: bool) -> str { if b { t.text } else { \"\" } }",
             "cannot partially move field `text` out of a `linear struct`",
             "`let Token { text } = t`", "take `move`", true),
         ("tok_local", "fn bad() -> str { let t = Token { text: \"hi\" }; t.text }",
             "cannot partially move field `text` out of a `linear struct`",
             "`let Token { text } = t`", "take `move`", false),
+        ("tok_inner_esc",
+            inner_esc_fn,
+            "cannot partially move field `text` out of a `linear struct`",
+            "`let Token { text } = t`", "defining namespace", false),
         ("tok_method", "fn Token.bad(move t: Token) -> str { t.text }",
             "cannot partially move field `text` out of a `linear struct`",
-            "`let Token { text } = t`", "take `move`", true),
+            "`let Token { text } = t`", "defining namespace", true),
+        ("tok_sibling_method", "fn Lexer.bad(move t: Token) -> str { t.text }",
+            "cannot partially move field `text` out of a `linear struct`",
+            "`let Token { text } = t`", "defining namespace", true),
+        ("tok_companion_fn", "fn bad(move t: Session.Tok) -> str { t.text }",
+            "cannot partially move field `text` out of a `linear struct`",
+            "`let Session.Tok { text } = t`", "defining namespace", true),
+        ("tok_companion_method", "fn Session.Tok.bad(move t: Session.Tok) -> str { t.text }",
+            "cannot partially move field `text` out of a `linear struct`",
+            "`let Session.Tok { text } = t`", "defining namespace", true),
         ("pair_a", "fn bad(move p: Pair) -> str { p.a }",
             "cannot partially move field `a` out of a `linear struct`",
             "`let Pair { a, .. } = p`", "take `move`", true),
@@ -51,12 +83,26 @@ test "view_escapes explains linear struct destructuring and skips move hint on m
         ("holder_lin", "fn bad(move h: Holder) -> Token { h.tok }",
             "cannot partially move field `tok` out of a `linear struct`",
             "`let Holder { tok } = h`", ".clone()", true),
+        ("tok_live_after",
+            "fn bad(move t: Token) -> str { let s = t.text; let _ = peek(t.text); s }",
+            "borrowed view", "already a `move` parameter", "destructure", true),
         ("tok_view_ret", "fn bad(move t: Token) -> view str { t.text }",
             "borrowed view", "already a `move` parameter", "from { t }", true),
         ("tok_let_view", "fn bad(move t: Token) -> view str { let s = t.text; s }",
             "borrowed view", "already a `move` parameter", "take `move`", true),
         ("tok_opt_view", "fn bad(move t: Token) -> Option<view str> { .Some(t.text) }",
             "borrowed view", "already a `move` parameter", "take `move`", true),
+        ("tok_held_ret", "fn bad(move t: Token) -> Held { let s = t.text; Held { w: s } }",
+            "borrowed view", "already a `move` parameter", "destructure", true),
+        ("tok_held_local",
+            "fn bad() -> Held { let t = Token { text: \"hi\" }; let s = t.text; Held { w: s } }",
+            "borrowed view", "local `t`", "destructure", false),
+        ("tok_held_if",
+            held_if_fn,
+            "borrowed view", "local `t`", "destructure", false),
+        ("tok_mut_param_held",
+            "fn bad(move t: Token, mut out: Held) { let s = t.text; out = Held { w: s } }",
+            "borrowed view", "already a `move` parameter", "destructure", true),
         ("tok_slice", "fn bad(move t: Token) -> str { t.text[0..1] }",
             "borrowed view", "already a `move` parameter", "take `move`", true),
         ("tok_view_local", "fn bad() -> view str { let t = Token { text: \"hi\" }; t.text }",
@@ -80,7 +126,9 @@ test "view_escapes explains linear struct destructuring and skips move hint on m
         }
         assert pd_has_tag(d.args, "move_param") == expect_mp
         if expect_mp { assert pd_tag_num(d.args, "param") == .Some(0u64) }
-        let pres = blood.resolve.resolve_presented(blood.parse(src)?, 6, ns)?.presentation
+        let parsed = blood.parse(src)?
+        let last_ix = (parsed.items.len() - 1).to_u32()
+        let pres = blood.resolve.resolve_presented(parsed, last_ix, ns)?.presentation
         // `resolve_presented` leaves `pres.name` unqualified; the store sets the full `p.*` name.
         if !pres.name.starts_with("p.") { pres.name = "p.${pres.name}" }
         let (msg, hint) = lfd_render(d, pres)
@@ -96,7 +144,7 @@ test "view_escapes explains linear struct destructuring and skips move hint on m
             assert pd_tag_num(d.args, "linear_field_shape") == .Some(3u64)
             assert d.args.any({ a => a is .Def })
         }
-        if want_msg == "borrowed view" { assert !pd_has_tag(d.args, "linear_field") }
+        if want_msg == "borrowed view" { assert !lfd_has_linear_field(d) }
     }
 
     // Positive parity: destructuring a linear struct and moving a plain struct field both pass.
@@ -139,7 +187,7 @@ test "view_escapes move_param and linear_field payloads never leak raw tags with
     let (msg_bare, _) = lfd_render(d_bare, pres_empty)
     assert msg_bare == "rejected view_escapes: borrowed view"
 
-    // Cross-namespace linear struct keeps its qualified name and notes defining-namespace sealing.
+    // Cross-namespace, sibling-method, companion-type, dotted-test-leaf, and root-ns spellings.
     let d_lf = blood.Diag {
         code: .ViewEscapes,
         site: .Whole,
@@ -158,6 +206,27 @@ test "view_escapes move_param and linear_field payloads never leak raw tags with
     assert hint_x.contains("`p.Token` is a `linear struct`")
     assert hint_x.contains("defining namespace")
     assert hint_x.contains("`let p.Token { text } = t`")
+
+    let ns_rows: Vec<(str, str, str, str, bool)> = [
+        ("p.Lexer.take", "", "p.Token", "`let Token { text } = t`", false),
+        ("p.take", "", "p.Session.Tok", "`let Session.Tok { text } = t`", false),
+        ("p.Session.Tok.into_text", "into_text", "p.Session.Tok",
+            "`let Session.Tok { text } = t`", false),
+        ("p.a.b test", "a.b test", "p.Token", "`let Token { text } = t`", false),
+        ("q.take", "", "p.Session.Tok", "`let p.Session.Tok { text } = t`", true),
+        ("take", "", "Session.Tok", "`let Session.Tok { text } = t`", false),
+        ("q.take", "", "Session.Tok", "`let Session.Tok { text } = t`", true),
+        ("take", "", "p.Token", "`let p.Token { text } = t`", true),
+    ]
+    for (pname, pleaf, slot_ty, want_pat, want_cross) in ns_rows {
+        let pr = blood.Presentation {
+            name: pname.clone(), leaf: pleaf.clone(), docs: "",
+            locals: ["t"], slots: [slot_ty.clone()],
+        }
+        let (_, h) = lfd_render(d_lf, pr)
+        if !h.contains(want_pat) { assert "$pname/$slot_ty: $h" == want_pat }
+        assert h.contains("defining namespace") == want_cross
+    }
 
     // Unspelled slot and wildcard lender still render clean prose with no raw tags.
     let pres_no_slot = blood.Presentation { name: "p.f", docs: "", locals: ["_"], slots: [] }
@@ -206,4 +275,56 @@ test "view_escapes move_param and linear_field payloads never leak raw tags with
     }
     let c_other = blood.drive_core.decode_access_cause(d_other)
     assert c_other.linear_field is .None && !c_other.move_param
+}
+
+test "view_escapes linear_field skips opened roots and leaves many view returns untagged" {
+    // Pattern-opened outer `Holder` root must be skipped so `h.tok.text` blames inner `Token`.
+    let src = """
+        namespace p
+        pub linear struct Token { text: str }
+        pub linear struct Holder { tok: Token }
+        fn bad(move h: Holder) -> str { h.tok.text }
+        """
+    let pb = compile_probe_closed("${STRICT_STD}${src}", ".bad")?
+    let g = pb.cfg
+    let env = pb.env
+    let dom = build_body_domains_from(g, env, [], [])?
+    let deep_place: Option<blood.cfg.PlaceId> = .None
+    for pi in 0..g.places.rows.len() {
+        if g.places.rows[pi].steps.len() == 2 { deep_place = .Some(blood.Ordinal.of(pi)) }
+    }
+    let .Some(pid) = deep_place else { assert false; return }
+    let cd = CheckDiag {
+        code: .ViewEscapes,
+        site: .Whole,
+        why: .Escape {
+            lender: .Some(0u32), borrow_op: blood.Ordinal.of(0),
+            sink: .Return, linear_place: .Some(pid),
+        },
+    }
+    let intact = own_judged_diags(g, env, dom, [cd.clone()], [])
+    assert pd_tag_num(intact[0].args, "linear_field_shape") == .Some(1u64)
+    assert intact[0].args.any({ a => a is .Word { text } && text == "tok" })
+    dom.opened_roots[0] = true
+    let opened = own_judged_diags(g, env, dom, [cd], [])
+    assert pd_tag_num(opened[0].args, "linear_field_shape") == .Some(3u64)
+    assert opened[0].args.any({ a => a is .Word { text } && text == "text" })
+
+    // Many distinct early returns of `view str` never tag `linear_field` or scan per diagnostic.
+    let body = "namespace p\npub linear struct Token { text: str }\n"
+    body = "${body}fn bad(move t: Token, i: u64) -> view str {\n"
+    for k in 0..24 {
+        body = "${body}    if i == $k { return t.text }\n"
+    }
+    body = "${body}    t.text\n}\n"
+    let many = compile_probe_closed("${STRICT_STD}${body}", ".bad")?
+    assert many.verdict == "view_escapes"
+    let ve_count: u64 = 0
+    for d in many.diags {
+        if d.code is .ViewEscapes {
+            assert !lfd_has_linear_field(d)
+            ve_count += 1
+        }
+    }
+    assert ve_count == 25
 }

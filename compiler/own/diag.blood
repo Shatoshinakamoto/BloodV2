@@ -434,37 +434,8 @@ priv fn diag_slice_loan(
     diag_tag(mut args, "slice_view", kind)
 }
 
-/// Whether `site` exits through a `Term.Return` whose type contains a `view` or slice (including
-/// `Option<view str>`), where destructuring alone cannot satisfy the return type.
-priv fn diag_site_returns_view(g: blood.cfg.Cfg, site: blood.Site) -> bool {
-    if blood.Ordinal.index(g.header.ret) >= g.types.nodes.len() { return false }
-    let ret_nodes = blood.detach_ty(g.types, g.header.ret).types.nodes
-    if !ret_nodes.any(|n| n is .View | .Slice) { return false }
-    let blood.Site.Expr { id } = site else { return false }
-    for block in g.blocks.rows {
-        let blood.cfg.Term.Return { value } = block.term else { continue }
-        if block.term_span is .Some(sp) && sp == id { return true }
-        let n = block.ops.len()
-        let trailing_scopes = true
-        let k = n
-        while k > 0 {
-            k = k - 1
-            let op_id = block.ops[k]
-            let op = g.ops.rows[blood.Ordinal.index(op_id)]
-            let is_scope = op is blood.cfg.Op.ScopeEnd
-            if !is_scope { trailing_scopes = false }
-            if g.op_span(op_id) is .Some(sp) && sp == id {
-                if trailing_scopes { return true }
-                if op.defined_temp() is .Some(dt) && dt == value { return true }
-            }
-        }
-    }
-    false
-}
-
-/// Tag a `ViewEscapes` caused by reading a field of an owned, intact `linear struct` by value,
-/// where `mode_value_take_shape` declines to promote `Use.Value` to `Release.Take` because
-/// `place_crosses_linear` is set.
+/// Spell the outermost intact `linear struct` field carried by `Why.Escape.linear_place` (skipping
+/// pattern-opened roots in `domains.opened_roots`, matching `collect_place_crossings`).
 priv fn diag_linear_field_escape(
     g: blood.cfg.Cfg,
     env: blood.Sigs,
@@ -473,86 +444,46 @@ priv fn diag_linear_field_escape(
     mut args: Vec<blood.DiagArg>,
 ) {
     if d.from_closure is .Some || !(d.code is .ViewEscapes) { return }
-    let Why.Escape { lender: .Some(l), borrow_op, binder: .None, .. } = d.why else { return }
-    let li = l.to_u64()
-    if li >= domains.local_root_cap.len() || domains.local_root_cap[li] != RootCap.Owned { return }
-    if diag_site_returns_view(g, d.site) { return }
-    let oi = blood.Ordinal.index(borrow_op)
-    if oi >= g.ops.rows.len() { return }
-    let (site, read_dst): (blood.cfg.UseId, Option<blood.cfg.TempId>) = match g.ops.rows[oi] {
-        blood.cfg.Op.Read { dst, site } => (site, .Some(dst))
-        blood.cfg.Op.Bind { site, .. } => (site, .None)
-        _ => return
-    }
-    let ui = blood.Ordinal.index(site)
-    if ui >= g.uses.rows.len() { return }
-    let u = g.uses.rows[ui]
-    if !(u.how is blood.cfg.Use.Value) { return }
-    let pi = blood.Ordinal.index(u.place)
-    if pi >= g.places.rows.len()
-        || pi >= domains.place_crosses_linear.len()
-        || !domains.place_crosses_linear[pi]
-    {
-        return
-    }
-    if pi < domains.place_crossed_target.len()
-        && domains.place_crossed_target[pi] is CrossedTarget.Blocked
-    {
-        return
-    }
-    if own_place_derefs(g, u.place) || own_place_indexes(g, u.place) { return }
-    let p = g.places.rows[pi]
-    if !(p.root is blood.cfg.Root.Local { local: rl } && blood.Ordinal.index(rl) == li) { return }
-    if g.type_node(p.ty) is .Some(.View | .Slice) { return }
-    let pti = blood.Ordinal.index(p.ty)
-    if pti < domains.type_own.len() && own_is_bits(domains.type_own[pti]) { return }
-    // Reuse `mode_viewed_temps` (the same gate `mode_value_take_shape` applies) so reads that are
-    // only viewed, such as `t.text[0..1]`, are not blamed on the linear shell.
-    if read_dst is .Some(dst) {
-        let di = blood.Ordinal.index(dst)
-        if di < g.temps.rows.len() && g.type_node(g.temps.rows[di]) is .Some(.View | .Slice) {
-            return
-        }
-        let viewed = mode_viewed_temps(g)
-        if di < viewed.len() && viewed[di] { return }
-    }
-    // Pick the outermost intact `linear struct` ancestor and the field step exiting it so
-    // `o.inner.text` names `Outer`'s `inner` while `w.tok.text` marks `Token` as nested.
-    let found: Option<(u64, u32, bool)> = .None
-    let cur = pi
+    let Why.Escape { linear_place: .Some(place), .. } = d.why else { return }
+    let cur = blood.Ordinal.index(place)
+    if cur >= g.places.rows.len() { return }
+    let found: Option<(blood.TyId, u32, bool)> = .None
     while g.places.rows[cur].up is .Some(up_id) {
         let up_i = blood.Ordinal.index(up_id)
+        if up_i >= g.places.rows.len() { break }
         let sn = g.places.rows[cur].steps.len()
         if sn > 0 && g.places.rows[cur].steps[sn - 1] is blood.cfg.Step.Field { index } {
-            let uti = blood.Ordinal.index(g.places.rows[up_i].ty)
-            if uti < domains.type_own.len()
+            let up = g.places.rows[up_i]
+            let apart = up.steps.len() == 0
+                && up.root is blood.cfg.Root.Local { local }
+                && blood.Ordinal.index(local) < domains.opened_roots.len()
+                && domains.opened_roots[blood.Ordinal.index(local)]
+            let uti = blood.Ordinal.index(up.ty)
+            if !apart
+                && uti < domains.type_own.len()
                 && domains.type_own[uti].is_linear_nominal
                 && !domains.type_own[uti].is_linear_enum
             {
-                found = .Some((uti, index, g.places.rows[up_i].steps.len() != 0))
+                found = .Some((up.ty, index, up.steps.len() != 0))
             }
         }
         cur = up_i
     }
-    let .Some((uti, field_ix, nested)) = found else { return }
-    if uti >= g.types.nodes.len() { return }
-    let blood.TyNode.Named { slot, .. } = g.types.nodes[uti] else { return }
-    let row = blood.row_from(env, std.u32.MAX, slot) ?? return
-    if row.to_u64() >= env.sig_count() { return }
-    let sig = env.sig_view(row.to_u64())
-    let blood.SigNode.Struct { fields, .. } = sig.node else { return }
-    let fi = field_ix.to_u64()
-    if fi >= fields.len() || fields[fi].name == "" { return }
-    let shape: u32 = match (nested, fields.len() == 1) {
+    let .Some((up_ty, field_ix, nested)) = found else { return }
+    let .Some((slot, name, count)) = check_named_field_info(g, env, up_ty, .None, field_ix) else {
+        return
+    }
+    if name == "" { return }
+    let shape: u32 = match (nested, count == 1) {
         (false, true) => 1
         (false, false) => 2
         (true, true) => 3
         (true, false) => 4
     }
     args.push(.Word { text: "linear_field" })
-    args.push(.Word { text: fields[fi].name.clone() })
+    args.push(.Word { text: name })
     diag_tag(mut args, "linear_field_shape", shape)
-    args.push(.Def { slot: slot.clone() })
+    args.push(.Def { slot })
 }
 
 /// A judged body's rejections, rendered: crossing's, then its rules'. A job that may not cross

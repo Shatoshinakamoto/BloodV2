@@ -16,6 +16,19 @@ pub struct WorkerCapture {
     pub ty: blood.TyTree
 }
 
+/// Where a `Why.Escape` loan left its owner (body-local; reset to `Other` across closure unmap).
+@derive(Copy, Eq)
+pub enum EscapeSink {
+    /// Parameter, call-argument, temporary, closure-capture, or unspecified escape.
+    Other
+    /// Returned value of `Term.Return`.
+    Return
+    /// Lexical `Op.ScopeEnd` that a live loan outlived.
+    ScopeEnd { op: blood.cfg.OpId }
+    /// Owning move, fill, aggregate, or call-argument sink (`check_emit_borrowed_take`).
+    OwnedTake
+}
+
 /// What a rejection names beside its code: each judgment fills only its own variant.
 pub enum Why {
     /// Nothing beyond the code.
@@ -32,7 +45,15 @@ pub enum Why {
     CallLoan { lender: Option<u32>, borrow_op: blood.cfg.OpId, arg_op: Option<blood.cfg.OpId>, other_op: Option<blood.cfg.OpId> }
     /// An escaping loan: the borrowed variable (`local`), who lent it (`lender`), and the op that took it.
     /// A `for` element's storage escaping also names the loop's binder.
-    Escape { local: Option<u32> = Option<u32>.None, lender: Option<u32> = Option<u32>.None, borrow_op: blood.cfg.OpId, binder: Option<u32> = Option<u32>.None }
+    /// Body-local `sink` and `linear_place` stay defaulted when unmapping closure diagnostics.
+    Escape {
+        local: Option<u32> = Option<u32>.None,
+        lender: Option<u32> = Option<u32>.None,
+        borrow_op: blood.cfg.OpId,
+        binder: Option<u32> = Option<u32>.None,
+        sink: EscapeSink = .Other,
+        linear_place: Option<blood.cfg.PlaceId> = .None,
+    }
     /// Two call arguments that overlap, by position.
     Args { first: u32, second: u32 }
     /// A `view` param moved out, through `local` when that is not the param itself.
@@ -580,6 +601,9 @@ priv fn check_closure_op(ctx: CheckBodyCtx, cur: StateCursor, id: blood.cfg.OpId
 /// Runs post-RPO body checks: linear temps, loop sources, linear owner/whole drops, nested
 /// closure bodies and first-class callback rules, and wrapped second-class closures.
 priv fn check_body_finalize(ctx: CheckBodyCtx, root: blood.cfg.Cfg, self_row: Option<u32>, cap_contracts: Vec<Option<ClosureContract>>, mut out: CheckResult) fails { blood.Unsupported } {
+    if ctx.mode.linear_blocked_uses.len() > 0 && out.diags.len() > 0 {
+        check_tag_linear_escapes(ctx.g, ctx.domains, ctx.mode, mut out)
+    }
     check_linear_temps(ctx.g, ctx.env, ctx.domains, ctx.mode, mut out)
     check_loop_sources(ctx.g, ctx.domains, ctx.mode, ctx.oracle, mut out)
     for drop in ctx.live.owner_drops {

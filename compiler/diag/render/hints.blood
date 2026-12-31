@@ -30,20 +30,64 @@ priv fn first_def_name(d: blood.Diag, names: blood.drive_core.SlotNames) -> Opti
 
 priv const VIEW_COPY_FORMS: str = "`.to_owned()` on a `view`, `.to_vec()` on a `[T]` slice, or `.clone()` on a `str` slice or borrowed value"
 
-/// A kept view names the local and lender it carries and the spelling that keeps it legal
-/// (Pain #150: "borrowed view" alone named neither the value nor its lender).
-/// Shorten a qualified type name to its bare identifier when `pres` is in the same namespace
-/// (including methods on that type, such as `p.Token.into_text`). Returns `(spelling, same_ns)`.
+/// Drop trailing UpperCamel type segments from `name[0..end]`, returning the dot offset ending
+/// its namespace prefix (or `.None` for the root namespace).
+priv fn strip_type_segments(name: str, end: u64) -> Option<u64> {
+    loop (cur: u64 = end) {
+        if cur == 0 { break .None }
+        let head = name[0..cur]
+        match (try std.text.rfind(head, ".")).ok() {
+            .Some(prev) => {
+                if prev + 1 < cur && std.text.is_ascii_upper(name.byte(prev + 1)) {
+                    continue(prev)
+                }
+                break .Some(cur)
+            }
+            .None => {
+                if std.text.is_ascii_upper(name.byte(0)) { break .None }
+                break .Some(cur)
+            }
+        }
+    }
+}
+
+/// Byte offset of the dot ending `name`'s namespace prefix after dropping its item leaf and any
+/// trailing UpperCamel type segments (`p.Lexer.take` and `p.Session.Tok` both yield `p`).
+priv fn qualified_ns_end(name: str) -> Option<u64> {
+    let .Some(end) = (try std.text.rfind(name, ".")).ok() else { return .None }
+    strip_type_segments(name, end)
+}
+
+/// Namespace-prefix dot offset for `p`, stripping `p.leaf` first when present so test names
+/// containing dots are not split as namespace segments.
+priv fn pres_ns_end(p: blood.Presentation) -> Option<u64> {
+    if p.leaf != "" {
+        if p.name == p.leaf { return .None }
+        if p.name.len() > p.leaf.len() + 1 {
+            let cut = p.name.len() - p.leaf.len() - 1
+            if p.name.byte(cut) == '.' && p.name[cut + 1..p.name.len()] == p.leaf {
+                return strip_type_segments(p.name, cut)
+            }
+        }
+    }
+    qualified_ns_end(p.name)
+}
+
+/// Shorten a qualified type name to its namespace-local spelling (keeping companion prefixes such
+/// as `Session.Tok`) when `pres` is in the same namespace. Returns `(spelling, same_ns)`.
 priv fn local_type_spelling(full: str, pres: Option<blood.Presentation>) -> (str, bool) {
-    let .Some(dot) = (try std.text.rfind(full, ".")).ok() else { return (full.clone(), true) }
-    let ns = full[0..dot]
-    let bare = full[dot + 1..full.len()]
-    if pres is .Some(p) && (try std.text.rfind(p.name, ".")).ok() is .Some(pdot) {
-        let owner = p.name[0..pdot]
-        if owner == ns || owner == full { return (bare.clone(), true) }
+    let (ns_end, local_start) = match qualified_ns_end(full) {
+        .Some(end) => (end, end + 1)
+        .None => (0u64, 0u64)
+    }
+    let ns = full[0..ns_end]
+    let local = full[local_start..full.len()]
+    if pres is .Some(p) && p.name != "" {
+        let own_end = pres_ns_end(p) ?? 0u64
+        if p.name[0..own_end] == ns { return (local.clone(), true) }
         return (full.clone(), false)
     }
-    (bare.clone(), true)
+    (local.clone(), true)
 }
 
 /// Hint for a `ViewEscapes` caused by reading a field out of an owned, intact `linear struct`.
@@ -83,6 +127,8 @@ priv fn linear_field_escape_hint(
     "$head: destructure $what ($form$other)"
 }
 
+/// A kept view names the local and lender it carries and the spelling that keeps it legal
+/// (Pain #150: "borrowed view" alone named neither the value nor its lender).
 priv fn view_escapes_hint(d: blood.Diag, names: blood.drive_core.SlotNames) -> str {
     let pres = names.pres
     let word = hint_word(d)
