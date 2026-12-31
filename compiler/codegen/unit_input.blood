@@ -195,6 +195,8 @@ pub struct UnitInput {
     apple_objc: bool = false,
     simd_isa: SimdIsa = SimdIsa.Generic,
     locate: LocateMode = LocateMode.Off,
+    /// Trap lowering mode; `Abort` is accepted only with `RtMode.Program` (executables).
+    trap: TrapMode = TrapMode.Blame,
     source: Option<UnitSource> = Option<UnitSource>.None,
     /// How the program links its runtime: where `@__blood_rt_root`/`@__blood_rt_tls` live and who sees them.
     rt_mode: RtMode = RtMode.Program,

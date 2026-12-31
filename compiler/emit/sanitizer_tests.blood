@@ -678,3 +678,59 @@ test "emit_cc_digest_for_build matches emit_cc_digest_clang_with for None and si
         }
     }
 }
+
+test "TrapMode.Abort isolates object receipt scopes, glue prefixes, and pending RtInput keys" {
+    provide { std.os.Libc } {
+        let cc = ort_cc()?
+        let target = blood.drive_core.host_target_triple()
+        let cc_d = emit_cc_digest_from_identity("clang", cc).digest
+        let em = ort_emitter()?
+        let em_ab = compiler.unit_emitter_id_trap(em, .Abort)
+        let rel = blood.drive_core.EmitPurpose.Release
+        let s_off = obj_receipt_scope_digest(cc, rel, em, target, cc_d, .Off, false)
+        let s_ln = obj_receipt_scope_digest(cc, rel, em, target, cc_d, .Lines, false)
+        let s_st = obj_receipt_scope_digest(cc, rel, em, target, cc_d, .Strip, false)
+        let s_ab_st = obj_receipt_scope_digest(cc, rel, em_ab, target, cc_d, .Strip, false)
+        let s_ab_ln = obj_receipt_scope_digest(cc, rel, em_ab, target, cc_d, .Lines, false)
+        let s_ab_off = obj_receipt_scope_digest(cc, rel, em_ab, target, cc_d, .Off, false)
+        let scopes = [s_off, s_ln, s_st, s_ab_st, s_ab_ln, s_ab_off]
+        for i in 0..scopes.len() {
+            for j in (i + 1)..scopes.len() { assert !scopes[i].eq(scopes[j]) }
+        }
+        let g_st = obj_receipt_glue_prefix(target, em, .Strip)
+        let g_ab = obj_receipt_glue_prefix(target, em_ab, .Strip)
+        assert g_st != g_ab
+
+        let rt0 = compiler.RtInput {
+            target: target.clone(), arena_capacity_bytes: 0u64, unchecked_bounds: false,
+        }
+        let k0 = compiler.rt_input_key(rt0, em)
+        let tbl = EmitFrozenTable {
+            target: target.clone(), emitter: em, unchecked_bounds: false,
+            recoverable_handles: false, rt_bindings: [], rt_callees: [], rt_failures: [],
+            rt_by_name: [], callees: [], consts: [], nominals: [],
+        }
+        let inp = ed_release_input(move tbl, Map.new())
+        inp.pending = .Some(PendingShards { rt: rt0, consts: Map.new() })
+        inp.rt_unit.key = k0
+        assert emit_apply_trap_input(mut inp) is .None
+        inp.trap = .Abort
+        let .Some(k1) = emit_apply_trap_input(mut inp) else { assert false; return }
+        let h0 = compiler.hash_hex(k0, 64)
+        let h1 = compiler.hash_hex(k1, 64)
+        assert h1 != h0 && compiler.hash_hex(inp.rt_unit.key, 64) == h1
+        assert inp.table.trap is .Abort
+        assert inp.table.emitter.tool_flags == em_ab.tool_flags
+        let bh_in = compiler.hash_hex(inp.table.emitter.binary_hash, 64)
+        assert bh_in == compiler.hash_hex(em_ab.binary_hash, 64)
+        assert emit_empty_frozen_table(inp.table).trap is .Abort
+        let slim = emit_direct_wave_slim(inp.table, Set.new(), Set.new())
+        assert slim.trap is .Abort
+        assert emit_direct_worker_ctx_from_table(move slim)?.trap is .Abort
+        let .Some(k2) = emit_apply_trap_input(mut inp) else { assert false; return }
+        assert compiler.hash_hex(k2, 64) == h1
+        if inp.pending is .Some(p) { assert p.rt.trap is .Abort } else { assert false }
+        let spec = emit_backing_spec_for_std_archive(inp.cc, rel, false)
+        assert !std_archive_gates_ok(inp, .Executable, true, "", spec)
+    }
+}

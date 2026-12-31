@@ -153,6 +153,9 @@ pub struct FnEmitter {
     /// The body of a `@c_fn("sym", signal_safe: true)`: every trap is the bare `@llvm.trap()`
     /// ([[trap_ir]]), never the runtime's `@__blood_trap_*` diagnostic and unwind.
     signal_safe: bool = false
+    /// `TrapMode.Abort` (`--trap abort`, executables only): lower traps directly to `@llvm.trap()`
+    /// without altering `signal_safe` semantics (TLS, preemption, ABI, or C-callback rules).
+    priv trap_abort: bool = false
     /// Explicit blame symbol and check-global prefix supplied from `UnitInput` (empty in whole-module mode).
     blame_sym: str = ""
     chk_prefix: str = ""
@@ -286,6 +289,9 @@ pub fn inst_push(mut out: str, fe: FnEmitter, line: str) {
 
 /// An emitter for text that is not a function body - helper functions and name fragments -
 /// whose lines never carry locations.
+/// Whether `fe` lowers runtime traps directly to `@llvm.trap()` + `unreachable`.
+priv fn fe_aborts_traps(fe: FnEmitter) -> bool { fe.signal_safe || fe.trap_abort }
+
 pub fn plain_frame() -> FnEmitter {
     FnEmitter { traps: trap_table(), glue: Vec.new(), states: Vec.new(), moved: Vec.new(), key: SymbolHash { a: 0, b: 0, c: 0, d: 0 }, frame: ValueFrame { slots: Vec.new(), regs: Vec.new(), next: 0 }, at: Option<InstPosition>.None }
 }
