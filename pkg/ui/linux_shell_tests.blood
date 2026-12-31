@@ -3556,6 +3556,171 @@ int main(void) {
     }
 }
 
+test "Linux text_linux widens run vertical clip for baseline-snapped glyphs" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let fl = run(["pkg-config", "--cflags", "--libs", "freetype2", "harfbuzz", "fontconfig"])?
+        if !(fl.status is .Code(0)) { return }
+        let c_src = r##"#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include "pkg/ui/linux/ui_linux.h"
+#include "pkg/ui/ui_clips.h"
+static int vis_rows(const GlyphInst *g, float sc, ClipRect c) {
+    float y0 = c.rect[1], y1 = y0 + c.rect[3];
+    int rows = (int)lroundf((float)g->size[1]), vis = 0;
+    for (int r = 0; r < rows; r++) {
+        float pt_y = (g->pos[1] + (float)r + 0.5f) / sc;
+        if (pt_y >= y0 && pt_y < y1) vis++;
+    }
+    return vis;
+}
+static TextRun mk(float y, float h, int pt, uint32_t face, uint32_t len) {
+    return (TextRun){ .rect = (blood_f32x4){ 10.0f, y, 200.0f, h }, .byte_len = len,
+                      .size_milli = (uint16_t)(pt * 64), .face = (uint8_t)face,
+                      .rgba = { 255u, 255u, 255u, 255u } };
+}
+static uint32_t sh1(UiText *t, const TextRun *tr, const char *s,
+                    GlyphInst *g, uint32_t gcap, ClipRect *c, uint32_t *cn, uint32_t fc) {
+    *cn = fc;
+    return ui_text_shape(t, tr, 1u, (const uint8_t *)s, tr->byte_len,
+                         false, g, 0u, gcap, c, cn, 2u, fc);
+}
+int main(void) {
+    const float scales[] = { 1.0f, 1.25f, 1.5f, 2.0f };
+    const uint32_t faces[] = { 0u, UI_FACE_MONO };
+    int saw_snap_widen = 0;
+    for (size_t si = 0; si < 4u; si++) {
+        float sc = scales[si];
+        UiText *t = ui_text_create(sc);
+        if (!t) return 1;
+        for (size_t fi = 0; fi < 2u; fi++) {
+            for (int pt = 10; pt <= 16; pt++) {
+                float fm[4] = { 0 };
+                if (!ui_text_font_metrics(t, (float)pt, faces[fi], fm)) {
+                    ui_text_destroy(t); return 2;
+                }
+                float lh = fm[0] + fm[1] + fm[2];
+                TextRun r0 = mk(0.0f, lh, pt, faces[fi], 1u);
+                GlyphInst g0[2] = { 0 }; ClipRect c0[2] = { 0 }; uint32_t cn0 = 0u;
+                if (sh1(t, &r0, "_", g0, 2u, c0, &cn0, 0u) != 1u || cn0 != 1u) {
+                    ui_text_destroy(t); return 3;
+                }
+                int ref_vis = vis_rows(&g0[0], sc, c0[0]);
+                // Half-pixel and quarter-pixel Y phases (e.g. vertically centered text in a row).
+                for (int yi = 0; yi < 4; yi++) {
+                    float y = 10.0f + (float)yi * 0.25f;
+                    TextRun tr = mk(y, lh, pt, faces[fi], 1u);
+                    GlyphInst g[2] = { 0 }; ClipRect c[2] = { 0 }; uint32_t cn = 0u;
+                    if (sh1(t, &tr, "_", g, 2u, c, &cn, 0u) != 1u || cn != 1u) {
+                        ui_text_destroy(t); return 4;
+                    }
+                    int v = vis_rows(&g[0], sc, c[0]);
+                    if (v == 0 || v != ref_vis) { ui_text_destroy(t); return 10; }
+                    if (c[0].rect[1] + c[0].rect[3] > y + lh + 1e-5f) {
+                        saw_snap_widen++;
+                        if (c[0].rect[1] + c[0].rect[3] > y + lh + 0.5f / sc + 1e-4f) {
+                            ui_text_destroy(t); return 11;
+                        }
+                    }
+                    // Tight parent clip is never exceeded (both inline and indexed).
+                    tr.clip = (blood_f32x4){ 0.0f, y, 220.0f, lh };
+                    if (sh1(t, &tr, "_", g, 2u, c, &cn, 0u) != 1u || cn != 1u ||
+                        !(c[0].rect[1] >= y && c[0].rect[1] + c[0].rect[3] <= y + lh)) {
+                        ui_text_destroy(t); return 12;
+                    }
+                    uint32_t ref0 = 0u;
+                    TextRun ir = tr;
+                    ir.align = UI_RUN_CLIP_INDEX;
+                    ir.clip = (blood_f32x4){ 0.0f, 0.0f, 0.0f, 0.0f };
+                    memcpy(&ir.clip, &ref0, sizeof(ref0));
+                    c[0] = (ClipRect){ .rect = (blood_f32x4){ 0.0f, y, 220.0f, lh },
+                                       .radii = (blood_f32x4){ 0.0f, 0.0f, 4.0f, 4.0f } };
+                    if (sh1(t, &ir, "_", g, 2u, c, &cn, 1u) != 1u || cn != 2u ||
+                        !(c[1].rect[1] >= y && c[1].rect[1] + c[1].rect[3] <= y + lh)) {
+                        ui_text_destroy(t); return 19;
+                    }
+                    // loose == 1.0 disables baseline snapping, so the run box stays exact.
+                    tr.clip = (blood_f32x4){ 0.0f, 0.0f, 0.0f, 0.0f };
+                    tr.loose = 1.0f;
+                    if (sh1(t, &tr, "_", g, 2u, c, &cn, 0u) != 1u || cn != 1u ||
+                        c[0].rect[1] != y || c[0].rect[3] != lh) {
+                        ui_text_destroy(t); return 13;
+                    }
+                }
+            }
+        }
+        // Wrapped 3-line run (h > 2.2 * pt) at a half-pixel Y keeps the last line's underscore.
+        if (sc == 1.0f) {
+            float fm[4] = { 0 };
+            if (!ui_text_font_metrics(t, 12.0f, 0u, fm)) { ui_text_destroy(t); return 14; }
+            float lh = fm[0] + fm[1] + fm[2];
+            TextRun wr = mk(10.5f, lh * 3.0f, 12, 0u, 5u);
+            GlyphInst wg[4] = { 0 }; ClipRect wc[2] = { 0 }; uint32_t wcn = 0u;
+            if (sh1(t, &wr, "a\na\n_", wg, 4u, wc, &wcn, 0u) != 3u ||
+                wcn != 1u || vis_rows(&wg[2], sc, wc[0]) == 0) {
+                ui_text_destroy(t); return 15;
+            }
+            // Stationary fade_y mask keeps the parent's vertical span untouched.
+            TextRun fr = mk(10.5f, lh, 12, 0u, 1u);
+            fr.clip = (blood_f32x4){ 0.0f, 5.0f, 220.0f, 40.0f };
+            fr.fade_y = 4.0f;
+            if (sh1(t, &fr, "_", wg, 4u, wc, &wcn, 0u) != 1u ||
+                wcn != 1u || wc[0].rect[1] != 5.0f || wc[0].rect[3] != 40.0f) {
+                ui_text_destroy(t); return 16;
+            }
+            // A run with a glyph inside the box (no edge crossing) keeps its exact clip.
+            TextRun mr = mk(10.5f, lh, 12, 0u, 1u);
+            if (sh1(t, &mr, "-", wg, 4u, wc, &wcn, 0u) != 1u ||
+                wcn != 1u || wc[0].rect[1] != 10.5f || wc[0].rect[3] != lh) {
+                ui_text_destroy(t); return 17;
+            }
+            // Font-independent edge check: size h so '_' sits flush on the bottom edge at y = 0,
+            // then shift to y = 10.5 so roundf pushes the baseline +0.5 px across the clip edge.
+            TextRun b0 = mk(0.0f, lh, 12, 0u, 1u);
+            if (sh1(t, &b0, "_", wg, 4u, wc, &wcn, 0u) != 1u) {
+                ui_text_destroy(t); return 20;
+            }
+            float base0 = roundf(ui_single_line_baseline(&b0, 1.0f, fm[0], fm[1], lh, fm[3]));
+            float below = (wg[0].pos[1] + (float)wg[0].size[1]) - base0;
+            float ht = 2.0f * below + fm[0] - fm[1];
+            if (ht > 2.0f && ht <= 12.0f * 2.2f) {
+                TextRun bt = mk(10.5f, ht, 12, 0u, 1u);
+                if (sh1(t, &bt, "_", wg, 4u, wc, &wcn, 0u) != 1u || wcn != 1u) {
+                    ui_text_destroy(t); return 21;
+                }
+                int rows = (int)lroundf((float)wg[0].size[1]);
+                if (vis_rows(&wg[0], 1.0f, wc[0]) != rows ||
+                    !(wc[0].rect[1] + wc[0].rect[3] > 10.5f + ht + 0.4f)) {
+                    ui_text_destroy(t); return 22;
+                }
+                saw_snap_widen++;
+            }
+        }
+        ui_text_destroy(t);
+    }
+    return saw_snap_widen > 0 ? 0 : 18;
+}
+"##
+        let td = std.r#test.TempDir.with_prefix("ui_linux_snap_clip")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let cpath = td.join("snap_clip.c")?
+        let bpath = td.join("snap_clip.bin")?
+        std.sys.write_text(cpath, c_src)?
+        let argv: Vec<str> = [
+            cc_bin(), "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror",
+            "-I.", "-Ipkg/ui/linux", "-Ipkg/ui/mac",
+            "pkg/ui/linux/text_linux.c", cpath, "-o", bpath.clone(),
+        ]
+        for f in std.text.split_whitespace(fl.stdout) { argv.push(f.clone()) }
+        argv.push("-lm")
+        assert_built(run(argv)?)
+        let ran = run([bpath])?
+        assert ran.status is .Code(0)
+    }
+}
+
 test "Linux text_linux emit_wrapped wraps past 64 lines until the rect bottom" {
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let text: str = std.sys.Fs.read_text("pkg/ui/linux/text_linux.c")?
@@ -4010,6 +4175,233 @@ int main(void) {
         argv.push("pkg/ui/linux/text_linux.c")
         argv.push(cpath)
         for f in std.text.split_whitespace(lf.stdout) { argv.push(f.clone()) }
+        argv.push("-lm")
+        argv.push("-o")
+        argv.push(bpath.clone())
+        let built = run(argv)?
+        assert built.status is .Code { code: 0 }
+        let ran = run([bpath])?
+        assert ran.status is .Code { code: 0 }
+    }
+}
+
+test "Linux text_linux and ui_text_measure render color emoji fallback into lazy BGRA8 atlas" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let cf = run(["pkg-config", "--cflags", "freetype2", "harfbuzz", "fontconfig"])?
+        let lf = run(["pkg-config", "--libs", "freetype2", "harfbuzz", "fontconfig"])?
+        if !(cf.status is .Code { code: 0 }) || !(lf.status is .Code { code: 0 }) {
+            return
+        }
+        let c_src = r##"#include "pkg/ui/linux/text_linux.c"
+
+static uint32_t shape_run(
+    UiText *t, const char *s, float x, float pt, uint8_t alpha, GlyphInst *out, uint32_t cap
+) {
+    uint32_t len = (uint32_t)strlen(s);
+    TextRun tr = { 0 };
+    tr.rect = (blood_f32x4){ x, 0.0f, 4000.0f, pt * 2.0f };
+    tr.byte_len = len;
+    tr.size_milli = (uint16_t)(pt * 64.0f);
+    tr.rgba[0] = 255u;
+    tr.rgba[1] = 255u;
+    tr.rgba[2] = 255u;
+    tr.rgba[3] = alpha;
+    ClipRect clips[4];
+    uint32_t cn = 0u;
+    return ui_text_shape(t, &tr, 1u, (const uint8_t *)s, len, false, out, 0u, cap, clips, &cn, 4u, 0u);
+}
+
+static bool check_span(const char *s, uint32_t want_end, bool missing) {
+    uint32_t len = (uint32_t)strlen(s);
+    return ui_emoji_span_end((const uint8_t *)s, len, 0u, missing) == want_end;
+}
+
+static int check_blit_bgra(void) {
+    uint8_t *atlas = calloc((size_t)UI_COLOR_ATLAS_DIM * UI_COLOR_ATLAS_DIM, 4u);
+    if (!atlas) return 100;
+    // 2x2 bottom-up (negative pitch) BGRA with one over-premultiplied channel to verify clamping.
+    uint8_t src[2 * 2 * 4] = {
+        // Stored row 0 = bottom row: pure transparent, opaque blue
+        0, 0, 0, 0,        200, 0, 0, 200,
+        // Stored row 1 = top row: over-premultiplied red (r=250 > a=100), opaque green
+        0, 0, 250, 100,    0, 100, 0, 100,
+    };
+    FT_Bitmap bm = { 0 };
+    bm.width = 2u;
+    bm.rows = 2u;
+    bm.pitch = -8;
+    bm.buffer = src;
+    bm.pixel_mode = FT_PIXEL_MODE_BGRA;
+
+    // Exact copy flips bottom-up rows and clamps R <= A.
+    blit_bgra_scaled(atlas, 1u, 1u, 2u, 2u, &bm, 8u);
+    const uint8_t *tl = atlas + ((size_t)1u * UI_COLOR_ATLAS_DIM + 1u) * 4u;
+    const uint8_t *br = atlas + ((size_t)2u * UI_COLOR_ATLAS_DIM + 2u) * 4u;
+    if (tl[2] != 100u || tl[3] != 100u || br[0] != 200u || br[3] != 200u) { free(atlas); return 101; }
+
+    // 2x2 -> 1x1 area average in premultiplied BGRA (a = (0+200+100+100)/4 = 100).
+    blit_bgra_scaled(atlas, 5u, 1u, 1u, 1u, &bm, 8u);
+    const uint8_t *avg = atlas + ((size_t)1u * UI_COLOR_ATLAS_DIM + 5u) * 4u;
+    if (avg[3] != 100u || avg[0] != 50u || avg[1] != 25u || avg[2] > avg[3]) { free(atlas); return 102; }
+    free(atlas);
+    return 0;
+}
+
+int main(void) {
+    // 1. Emoji sequence span detection (font-independent).
+    const char *thumbs = "\xF0\x9F\x91\x8D";
+    const char *heart_vs16 = "\xE2\x9D\xA4\xEF\xB8\x8F";
+    const char *heart_vs15 = "\xE2\x9D\xA4\xEF\xB8\x8E";
+    const char *thumbs_tone = "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD";
+    const char *family = "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7";
+    const char *two_flags = "\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8\xF0\x9F\x87\xAC\xF0\x9F\x87\xA7";
+    const char *keycap = "1\xEF\xB8\x8F\xE2\x83\xA3";
+    if (!check_span("abc", 0u, false)) return 1;
+    if (!check_span(thumbs, (uint32_t)strlen(thumbs), true)) return 2;
+    if (!check_span(heart_vs16, (uint32_t)strlen(heart_vs16), false)) return 3;
+    if (!check_span(heart_vs15, 0u, false)) return 4;
+    if (!check_span(thumbs_tone, (uint32_t)strlen(thumbs_tone), true)) return 5;
+    if (!check_span(family, (uint32_t)strlen(family), true)) return 6;
+    if (!check_span(two_flags, 8u, true)) return 7;
+    if (!check_span(keycap, (uint32_t)strlen(keycap), false)) return 8;
+
+    int brc = check_blit_bgra();
+    if (brc != 0) return brc;
+
+    // 2. Missing color-emoji font stays safe and never allocates color_atlas.
+    UiText *no_em = ui_text_create(1.0f);
+    if (!no_em) return 10;
+    no_em->emoji.set = false;
+    GlyphInst out[32];
+    uint32_t n = shape_run(no_em, "hi \xF0\x9F\x91\x8D \xE2\x9D\xA4\xEF\xB8\x8F", 0.0f, 14.0f, 255u, out, 32u);
+    for (uint32_t i = 0u; i < n; i++) {
+        if ((float)out[i].color[3] < 0.0f) { ui_text_destroy(no_em); return 11; }
+    }
+    uint32_t cy0 = 0u, cy1 = 0u;
+    if (ui_text_color_atlas(no_em) != NULL || ui_text_take_color_dirty(no_em, &cy0, &cy1)) {
+        ui_text_destroy(no_em);
+        return 12;
+    }
+    ui_text_destroy(no_em);
+
+    // 3. Monochrome-only text keeps color_atlas lazily unallocated.
+    UiText *t = ui_text_create(2.0f);
+    if (!t) return 20;
+    if (shape_run(t, "Hello", 0.0f, 16.0f, 255u, out, 32u) != 5u) { ui_text_destroy(t); return 21; }
+    if (ui_text_color_atlas(t) != NULL || ui_text_take_color_dirty(t, &cy0, &cy1)) {
+        ui_text_destroy(t);
+        return 22;
+    }
+
+    // 4. When a color emoji font is installed, verify BGRA8 rasterization, scaling, and warm frames.
+    if (t->emoji.set) {
+        const char *trio = "\xF0\x9F\x91\x8D\xF0\x9F\x91\x80\xF0\x9F\x91\x87"; // 👍👀👇
+        n = shape_run(t, trio, 0.0f, 16.0f, 128u, out, 32u);
+        if (n != 3u) { ui_text_destroy(t); return 30; }
+        const uint8_t *ca = ui_text_color_atlas(t);
+        if (!ca || !ui_text_take_color_dirty(t, &cy0, &cy1) || cy1 <= cy0) {
+            ui_text_destroy(t);
+            return 31;
+        }
+        float want_a = -128.0f / 255.0f;
+        uint32_t chroma_px = 0u;
+        for (uint32_t i = 0u; i < n; i++) {
+            float a = (float)out[i].color[3];
+            float gw = (float)out[i].size[0], gh = (float)out[i].size[1];
+            float u0 = (float)out[i].uv_pos[0], v0 = (float)out[i].uv_pos[1];
+            float u1 = u0 + (float)out[i].uv_size[0], v1 = v0 + (float)out[i].uv_size[1];
+            if (!(a < 0.0f && fabsf(a - want_a) < 0.01f)) { ui_text_destroy(t); return 32; }
+            if (!(gw >= 16.0f && gw <= 64.0f && gh >= 16.0f && gh <= 64.0f)) { ui_text_destroy(t); return 33; }
+            if (!(u0 >= 0.0f && v0 >= 0.0f && u1 <= 1.0f && v1 <= 1.0f)) { ui_text_destroy(t); return 34; }
+            uint32_t ax = (uint32_t)lroundf(u0 * (float)UI_COLOR_ATLAS_DIM);
+            uint32_t ay = (uint32_t)lroundf(v0 * (float)UI_COLOR_ATLAS_DIM);
+            uint32_t aw = (uint32_t)lroundf(gw), ah = (uint32_t)lroundf(gh);
+            for (uint32_t y = 0u; y < ah && ay + y < UI_COLOR_ATLAS_DIM; y++) {
+                for (uint32_t x = 0u; x < aw && ax + x < UI_COLOR_ATLAS_DIM; x++) {
+                    const uint8_t *p = ca + ((size_t)(ay + y) * UI_COLOR_ATLAS_DIM + (ax + x)) * 4u;
+                    if (p[0] > p[3] || p[1] > p[3] || p[2] > p[3]) { ui_text_destroy(t); return 35; }
+                    if (p[3] > 0u && (p[0] != p[1] || p[1] != p[2])) chroma_px++;
+                }
+            }
+        }
+        if (chroma_px == 0u) { ui_text_destroy(t); return 36; }
+
+        // Warm-frame re-shape writes no new dirty rows, and fractional x reuses one subpixel bin.
+        if (shape_run(t, trio, 0.0f, 16.0f, 128u, out, 32u) != 3u) { ui_text_destroy(t); return 37; }
+        if (ui_text_take_color_dirty(t, &cy0, &cy1)) { ui_text_destroy(t); return 38; }
+        GlyphInst g0[4], g1[4];
+        if (shape_run(t, thumbs, 0.0f, 16.0f, 255u, g0, 4u) != 1u ||
+            shape_run(t, thumbs, 0.25f, 16.0f, 255u, g1, 4u) != 1u) {
+            ui_text_destroy(t);
+            return 39;
+        }
+        if ((float)g0[0].uv_pos[0] != (float)g1[0].uv_pos[0] ||
+            (float)g0[0].uv_pos[1] != (float)g1[0].uv_pos[1]) {
+            ui_text_destroy(t);
+            return 40;
+        }
+
+        // Mixed monochrome + color run keeps mono positive alpha and emoji negative alpha.
+        n = shape_run(t, "ok\xF0\x9F\x91\x8D!", 0.0f, 16.0f, 255u, out, 32u);
+        if (n != 4u || !((float)out[0].color[3] > 0.0f) || !((float)out[1].color[3] > 0.0f) ||
+            !((float)out[2].color[3] < 0.0f) || !((float)out[3].color[3] > 0.0f)) {
+            ui_text_destroy(t);
+            return 41;
+        }
+
+        // VS16, skin tone, ZWJ, and flag sequences collapse cleanly on Noto Color Emoji.
+        if (strstr(t->emoji.path, "NotoColorEmoji") != NULL) {
+            const char *seqs[4] = { heart_vs16, thumbs_tone, family, "\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8" };
+            for (int si = 0; si < 4; si++) {
+                if (shape_run(t, seqs[si], 0.0f, 16.0f, 255u, out, 32u) != 1u ||
+                    !((float)out[0].color[3] < 0.0f)) {
+                    ui_text_destroy(t);
+                    return 50 + si;
+                }
+            }
+            float w_one = ui_text_measure(t, 2.0f, (const uint8_t *)thumbs, strlen(thumbs), 16.0f, 0u, NULL, 0u);
+            float w_fam = ui_text_measure(t, 2.0f, (const uint8_t *)family, strlen(family), 16.0f, 0u, NULL, 0u);
+            if (!(w_one >= 12.0f && w_one <= 32.0f && fabsf(w_fam - w_one) < 2.0f)) {
+                ui_text_destroy(t);
+                return 55;
+            }
+        }
+
+        // Oversized color emoji is skipped without triggering an atlas_full reset loop.
+        if (shape_run(t, thumbs, 0.0f, 1000.0f, 255u, out, 32u) != 0u || ui_text_begin_frame(t)) {
+            ui_text_destroy(t);
+            return 60;
+        }
+
+        // Scale change resets and marks the allocated color atlas dirty.
+        (void)ui_text_take_color_dirty(t, &cy0, &cy1);
+        ui_text_set_scale(t, 1.5f);
+        if (!ui_text_begin_frame(t) || !ui_text_take_color_dirty(t, &cy0, &cy1) ||
+            cy0 != 0u || cy1 != UI_COLOR_ATLAS_DIM) {
+            ui_text_destroy(t);
+            return 61;
+        }
+    }
+
+    ui_text_destroy(t);
+    return 0;
+}
+"##
+        let td = std.r#test.TempDir.with_prefix("ui_linux_color_emoji")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let cpath = td.join("color_emoji.c")?
+        let bpath = td.join("color_emoji.bin")?
+        std.sys.write_text(cpath, c_src)?
+        let argv: Vec<str> = [
+            cc_bin(), "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror",
+            "-DUI_LINUX_HAS_WGPU=0", "-I.", "-Ipkg/ui/linux", "-Ipkg/ui/mac",
+        ]
+        for f in std.text.split_whitespace(cf.stdout) { argv.push(f.clone()) }
+        argv.push("pkg/ui/linux/wgpu_linux.c")
+        argv.push(cpath)
+        for f in std.text.split_whitespace(lf.stdout) { argv.push(f.clone()) }
+        argv.push("-lpthread")
         argv.push("-lm")
         argv.push("-o")
         argv.push(bpath.clone())
@@ -10862,7 +11254,7 @@ test "Linux shell lowers IconRun entries to centered TextRuns with safe clip/tex
 
         assert gpu.contains("uint32_t            icon_run_prefix;")
         assert gpu.contains("uint32_t ic_prefix = g->icon_run_prefix;\n    g->icon_run_prefix = 0u;")
-        assert gpu.contains("draw(rp, g->glyph_pso, ig_start, ig_count);\n        draw(rp, g->glyph_pso, g_start, g_count);")
+        assert gpu.contains("draw_glyphs(g, rp, ig_start, ig_count);\n        draw_glyphs(g, rp, g_start, g_count);")
         let sh_caller = gpu.find("shape_layer_glyphs(g->text, caller_runs, caller_rn, text_bytes, text_len, false,") ?? 0
         let sh_icon = gpu.find("shape_layer_glyphs(g->text, runs, ic_prefix, text_bytes, text_len, false,") ?? 0
         assert sh_caller > 0 && sh_icon > sh_caller
