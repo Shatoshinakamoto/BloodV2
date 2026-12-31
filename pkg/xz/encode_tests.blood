@@ -61,7 +61,7 @@ test "XZ multiblock framing splits by block_size and assembles explicit splits" 
         infos.push(b.info)
         k += 1u64
     }
-    let trailer: Vec<u8> = encode_stream_trailer(infos.view_of(), opts.check)
+    let trailer: Vec<u8> = encode_stream_trailer(infos.view_of(), opts.check)?
     assembled.push_bytes(trailer.view_of())
     assert std.bytes.eq(assembled.view_of(), stream.view_of())
 
@@ -104,7 +104,7 @@ test "XZ multiblock framing splits by block_size and assembles explicit splits" 
         split_infos.push(b.info)
         at += len
     }
-    let split_trailer: Vec<u8> = encode_stream_trailer(split_infos.view_of(), split_opts.check)
+    let split_trailer: Vec<u8> = encode_stream_trailer(split_infos.view_of(), split_opts.check)?
     split_stream.push_bytes(split_trailer.view_of())
     let split_dec: Vec<u8> = decompress_with(
         split_stream.view_of(),
@@ -134,7 +134,7 @@ test "XZ multiblock framing splits by block_size and assembles explicit splits" 
     let empty_opts: EncodeOptions = EncodeOptions { check: Check.Crc32, lzma: preset(0u64)? }
     let empty_stream: Vec<u8> = compress_with(b"", empty_opts)?
     let empty_header: [u8; 12] = encode_stream_header(Check.Crc32)
-    let empty_trailer: Vec<u8> = encode_stream_trailer(no_records.view_of(), Check.Crc32)
+    let empty_trailer: Vec<u8> = encode_stream_trailer(no_records.view_of(), Check.Crc32)?
     assert std.bytes.eq(empty_stream.view_of()[0u64..12u64], empty_header[0u64..12u64])
     assert std.bytes.eq(empty_stream.view_of()[12u64..empty_stream.len()], empty_trailer.view_of())
     assert decompress(empty_stream.view_of(), 0u64)?.len() == 0u64
@@ -422,4 +422,116 @@ test "XZ block header modes emit sized, unsized, and reserved headers" {
 
     let kept: EncodeOptions = EncodeOptions { header: BlockHeaderMode.Reserved, ..base }
     assert kept.header is .Reserved && kept.check is .Crc64 && kept.lzma == base.lzma
+}
+
+test "XZ stream trailer validates BlockRecord and index size bounds" {
+    let max_unpadded: BlockRecord = BlockRecord {
+        unpadded_size: BLOCK_UNPADDED_SIZE_MAX,
+        uncompressed_size: 0u64,
+    }
+    let trailer: Vec<u8> = encode_stream_trailer([max_unpadded], Check.Crc32)?
+    assert trailer.len() == 28u64
+    let ic: u64 = 1u64
+    assert read_vli(trailer.view_of(), mut ic, 12u64)? == 1u64
+    assert read_vli(trailer.view_of(), mut ic, 12u64)? == BLOCK_UNPADDED_SIZE_MAX
+    assert read_vli(trailer.view_of(), mut ic, 12u64)? == 0u64
+    assert ic == 12u64
+    assert std.bytes.load_u32_le(trailer.view_of(), 12u64) == crc32(trailer.view_of()[0u64..12u64])
+    let footer: [u8; 12] = footer_checked(16u64, Check.id(Check.Crc32))?
+    let k: u64 = 0u64
+    while k < 12u64 {
+        assert trailer[16u64 + k] == footer[k]
+        k += 1u64
+    }
+    assert std.bytes.load_u32_le(footer[0u64..12u64], 4u64) == 3u32
+
+    let zero_unpadded: Result<Vec<u8>, EncodeError> = try {
+        .Ok(encode_stream_trailer([BlockRecord { unpadded_size: 0u64, uncompressed_size: 0u64 }], Check.Crc64)?)
+    } catch { e => .Err(e) }
+    match zero_unpadded {
+        .Ok { value: _ } => assert false,
+        .Err { error: e } => assert e == EncodeError.InvalidBlockRecord,
+    }
+    let over_unpadded: Result<Vec<u8>, EncodeError> = try {
+        .Ok(encode_stream_trailer([
+            BlockRecord { unpadded_size: BLOCK_UNPADDED_SIZE_MAX + 1u64, uncompressed_size: 0u64 },
+        ], Check.Crc64)?)
+    } catch { e => .Err(e) }
+    match over_unpadded {
+        .Ok { value: _ } => assert false,
+        .Err { error: e } => assert e == EncodeError.InvalidBlockRecord,
+    }
+
+    let max_vli: u64 = (1u64 << 63u64) - 1u64
+    assert VLI_MAX == max_vli
+    let vli_ok: Vec<u8> = encode_stream_trailer([
+        BlockRecord { unpadded_size: 12u64, uncompressed_size: max_vli },
+    ], Check.None)?
+    let body_end: u64 = vli_ok.len() - 12u64
+    let vc: u64 = 1u64
+    assert read_vli(vli_ok.view_of(), mut vc, body_end)? == 1u64
+    assert read_vli(vli_ok.view_of(), mut vc, body_end)? == 12u64
+    assert read_vli(vli_ok.view_of(), mut vc, body_end)? == max_vli
+    assert vc == body_end - 4u64
+    let high_vli: Result<Vec<u8>, EncodeError> = try {
+        .Ok(encode_stream_trailer([
+            BlockRecord { unpadded_size: 12u64, uncompressed_size: 1u64 << 63u64 },
+        ], Check.None)?)
+    } catch { e => .Err(e) }
+    match high_vli {
+        .Ok { value: _ } => assert false,
+        .Err { error: e } => assert e == EncodeError.InvalidBlockRecord,
+    }
+    let max_u64: Result<Vec<u8>, EncodeError> = try {
+        .Ok(encode_stream_trailer([
+            BlockRecord { unpadded_size: 12u64, uncompressed_size: std.u64.MAX },
+        ], Check.None)?)
+    } catch { e => .Err(e) }
+    match max_u64 {
+        .Ok { value: _ } => assert false,
+        .Err { error: e } => assert e == EncodeError.InvalidBlockRecord,
+    }
+
+    let max_index: u64 = (std.u32.MAX.to_u64() + 1u64) * 4u64
+    let max_footer: [u8; 12] = footer_checked(max_index, Check.id(Check.Crc64))?
+    assert std.bytes.load_u32_le(max_footer[0u64..12u64], 4u64) == std.u32.MAX
+    let over_backward: Result<[u8; 12], EncodeError> = try {
+        .Ok(footer_checked(max_index + 4u64, Check.id(Check.Crc64))?)
+    } catch { e => .Err(e) }
+    match over_backward {
+        .Ok { value: _ } => assert false,
+        .Err { error: e } => assert e == EncodeError.InvalidIndexSize,
+    }
+    let small_index: Result<[u8; 12], EncodeError> = try {
+        .Ok(footer_checked(4u64, Check.id(Check.Crc64))?)
+    } catch { e => .Err(e) }
+    match small_index {
+        .Ok { value: _ } => assert false,
+        .Err { error: e } => assert e == EncodeError.InvalidIndexSize,
+    }
+    let unaligned_index: Result<[u8; 12], EncodeError> = try {
+        .Ok(footer_checked(10u64, Check.id(Check.Crc64))?)
+    } catch { e => .Err(e) }
+    match unaligned_index {
+        .Ok { value: _ } => assert false,
+        .Err { error: e } => assert e == EncodeError.InvalidIndexSize,
+    }
+}
+
+test "XZ encoder input size guard matches CFG_MAX_INPUT" {
+    validate_input_size(0u64)?
+    validate_input_size(ENC_STORED_ONLY_MAX)?
+    validate_input_size(CFG_MAX_INPUT)?
+    let over: Result<(), EncodeError> = try {
+        .Ok(validate_input_size(CFG_MAX_INPUT + 1u64)?)
+    } catch { e => .Err(e) }
+    match over {
+        .Ok { value: _ } => assert false,
+        .Err { error: e } => assert e == EncodeError.InvalidOptions(LzmaOptions.Error.InputTooLarge),
+    }
+    let tiny: [u8] = b"abc"
+    let stream: Vec<u8> = compress_with(tiny, EncodeOptions {
+        block_size: .Some(CFG_MAX_INPUT + 1u64),
+    })?
+    assert std.bytes.eq(decompress(stream.view_of(), 3u64)?.view_of(), tiny)
 }
