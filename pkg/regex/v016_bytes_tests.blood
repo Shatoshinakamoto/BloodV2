@@ -191,27 +191,18 @@ priv fn raw_dfa_spans_eq(a: buf<Span>, b: buf<Span>) -> bool {
     true
 }
 
-priv fn raw_dfa_hex_byte(b: u64) -> str {
-    let digits: [u8] = b"0123456789abcdef"
-    let out: Vec<u8> = Vec.with_capacity<u8>(4)
-    out.push_byte('\\')
-    out.push_byte('x')
-    out.push_byte(digits[(b >> 4) & 15])
-    out.push_byte(digits[b & 15])
-    std.text.from_utf8_lossy(out.view_of())
-}
-
 priv fn raw_dfa_alt_bytes(n: u64) -> str {
     let out: str = ""
     for i in 0..n {
         if i > 0 { out.push("|") }
-        out.push(raw_dfa_hex_byte(128 + i))
+        out.push("\\x")
+        out.push(match_hex(128 + i))
     }
     out
 }
 
 priv fn raw_dfa_no_dwide_live(direct: buf<u16>, states: u64) -> bool {
-    if direct.len() == 0 { return true }
+    if direct.len() < 512 || states < 2 || states * 256 > direct.len() { return false }
     for s in 1..states {
         let base: u64 = s * 256
         for b in 0..256 {
@@ -219,6 +210,13 @@ priv fn raw_dfa_no_dwide_live(direct: buf<u16>, states: u64) -> bool {
         }
     }
     true
+}
+
+priv fn raw_dfa_no_dwide_un(direct: buf<u16>) -> bool {
+    let rows: u64 = direct.len() / 256
+    let states: u64 = 1
+    while states < rows && direct.get(states * 256) != DWIDE_ENTRY { states = states + 1 }
+    raw_dfa_no_dwide_live(direct, states)
 }
 
 priv fn raw_dfa_check_against_pike(m: Matcher, hay: [u8]) {
@@ -277,8 +275,10 @@ test "pure-byte flat DFA: eligibility, alphabet layout, and direct high-byte row
     let hi: Matcher = Matcher.compile("[\\x80-\\x8f].", unicode: false, budget: .Runtime)?
     assert hi.has_flat_dfa() && hi.raw_dfa
     assert hi.alphabet.pages.len() == 0 && hi.alphabet.cells.len() == 128
-    assert hi.un.direct.len() >= 512
     assert raw_dfa_no_dwide_live(hi.fwd.direct, hi.accepts.len())
+    assert raw_dfa_no_dwide_un(hi.un.direct)
+    let hi_run: Matcher = Matcher.compile("[\\x80-\\x8f]+", unicode: false, budget: .Runtime)?
+    assert !hi_run.raw_dfa && hi_run.has_fast_wide_class() && hi_run.alphabet.cells.len() == 1
     assert is_match_bytes(hi, b"\x80\xff")
     assert is_match_bytes(hi, b"\x8fa")
     assert !is_match_bytes(hi, b"\x90a")
@@ -327,6 +327,23 @@ test "pure-byte flat DFA: clean fallback to byte_matcher for ineligible patterns
     assert !is_match_bytes(p62, b"\xbe")
     assert is_match_bytes(p63, b"\xbe") && !is_match_bytes(p63, b"\xbf")
     assert is_match_bytes(p70, b"\xc5") && !is_match_bytes(p70, b"\xc6")
+
+    // Custom ASCII-only word tables stay on byte_matcher so DFA and raw PikeVM agree.
+    let ux: Unicode = Unicode {
+        general: match_bytes("0078 ; Ll\n"), properties: std.buf.new<u8>(), folding: std.buf.new<u8>(),
+    }
+    let ua: Unicode = Unicode {
+        general: match_bytes("0061 ; Ll\n"), properties: std.buf.new<u8>(), folding: std.buf.new<u8>(),
+    }
+    let cnwb: Matcher = Matcher.compile_with_unicode("\\B(?-u:.)", ux, budget: .Runtime)?
+    let cwb: Matcher = Matcher.compile_with_unicode("(?u:\\b)(?-u:(.))", ua, budget: .Runtime)?
+    let cwrap: Matcher = Matcher.compile_with_unicode("(?-u:.)", ua, word: true, budget: .Runtime)?
+    assert !cnwb.raw_dfa && !cwb.raw_dfa && !cwrap.raw_dfa
+    assert !is_match(cnwb, "a") && find(cnwb, "a") is .None && cnwb.captures("a") is .None
+    let assert .Some(cwb_cap) = cwb.captures("ba")
+    assert is_match(cwb, "ba") && raw_dfa_span_eq(find(cwb, "ba"), .Some(Span { lo: 0, hi: 1 }))
+    assert raw_dfa_span_eq(cwb_cap.get(0), .Some(Span { lo: 0, hi: 1 }))
+    assert !is_match(cwrap, "ba") && find(cwrap, "ba") is .None && cwrap.captures("ba") is .None
 }
 
 test "pure-byte flat DFA: mid-scalar EOF, newline, large buffer, compact DFA, and captures" {
@@ -365,6 +382,27 @@ test "pure-byte flat DFA: mid-scalar EOF, newline, large buffer, compact DFA, an
     assert raw_dfa_span_eq(rc.get(1), .Some(Span { lo: 2, hi: 3 }))
     assert raw_dfa_span_eq(rc.get(2), .Some(Span { lo: 3, hi: 4 }))
 
+    // Flat DFA `find` is leftmost-longest; `captures` stays leftmost-first on raw PikeVM.
+    let alt_ab: Matcher = Matcher.compile("a|ab", unicode: false, budget: .Runtime)?
+    let alt_dot: Matcher = Matcher.compile(".|..", unicode: false, budget: .Runtime)?
+    let assert .Some(cab) = alt_ab.captures("ab")
+    let assert .Some(cdot) = alt_dot.captures("ab")
+    assert raw_dfa_span_eq(find(alt_ab, "ab"), .Some(Span { lo: 0, hi: 2 }))
+    assert raw_dfa_span_eq(cab.get(0), .Some(Span { lo: 0, hi: 1 }))
+    assert raw_dfa_span_eq(find(alt_dot, "ab"), .Some(Span { lo: 0, hi: 2 }))
+    assert raw_dfa_span_eq(cdot.get(0), .Some(Span { lo: 0, hi: 1 }))
+
+    // Raw captures skip longest-span prelocation so `(.|.+)` stays linear on repeated matches.
+    let lin_m: Matcher = Matcher.compile("(.|.+)", unicode: false, budget: .Runtime)?
+    assert lin_m.raw_dfa && !prelocate_captures(lin_m)
+    let many_a: str = std.text.with_capacity(4096)
+    for _i in 0..4096 { many_a.push("a") }
+    let lin_caps: Vec<Captures> = lin_m.captures_all(many_a)
+    assert lin_caps.len() == 4096
+    for i in 0..4096 {
+        assert raw_dfa_span_eq(lin_caps[i].get(0), .Some(Span { lo: i, hi: i + 1 }))
+    }
+
     // `> 20 KiB` buffer starting with a high byte hits `un_direct_bool_ascii` / `nl4`.
     let big: Vec<u8> = Vec.with_capacity<u8>(24576)
     big.push_byte(0xffu8)
@@ -374,7 +412,7 @@ test "pure-byte flat DFA: mid-scalar EOF, newline, large buffer, compact DFA, an
         else { big.push_byte('x') }
     }
     let big_pat: Matcher = Matcher.compile("[\\x80-\\x8f].[0-9]", unicode: false, budget: .Runtime)?
-    assert big_pat.raw_dfa && big_pat.un.direct.len() >= 512
+    assert big_pat.raw_dfa && raw_dfa_no_dwide_un(big_pat.un.direct)
     assert !is_match_bytes(big_pat, big.view_of())
     big.push_byte(0x88u8); big.push_byte(0xfeu8); big.push_byte('7')
     assert is_match_bytes(big_pat, big.view_of())
@@ -383,18 +421,28 @@ test "pure-byte flat DFA: mid-scalar EOF, newline, large buffer, compact DFA, an
         .Some(Span { lo: 24001, hi: 24004 }),
     )
 
-    // `> 64` states exercises compact `fwd`/`un` (and `match_wide_step` for `cells.len() == 128`).
-    let wide_st: Matcher = Matcher.compile(
-        "[\\x80-\\x8f].{70}[\\xf0-\\xff]", unicode: false, budget: .Runtime,
+    // `> 64` states exercises compact `un` (`match_un_wide`) with `cells.len() == 128`.
+    let wide_un: Matcher = Matcher.compile(
+        "[\\x80-\\x8f]{70}[\\xf0-\\xff]", unicode: false, budget: .Runtime,
     )?
-    assert wide_st.raw_dfa && wide_st.fwd.direct.len() == 0
-    let wbuf: Vec<u8> = Vec.with_capacity<u8>(80)
-    wbuf.push_byte(0xc3u8)
-    wbuf.push_byte(0x85u8)
-    for i in 0..70 { wbuf.push_byte(if i % 2 == 0 { 0xc3u8 } else { 0xa9u8 }) }
-    wbuf.push_byte(0xf5u8)
-    assert is_match_bytes(wide_st, wbuf.view_of())
-    assert raw_dfa_span_eq(find_bytes(wide_st, wbuf.view_of()), .Some(Span { lo: 1, hi: 73 }))
+    assert wide_un.raw_dfa && wide_un.un.trans.len() > 0 && wide_un.un.direct.len() == 0
+    let ubuf: Vec<u8> = Vec.with_capacity<u8>(74)
+    ubuf.push_byte(0xc3u8)
+    for _i in 0..70 { ubuf.push_byte(0x85u8) }
+    ubuf.push_byte(0xf5u8)
+    assert is_match_bytes(wide_un, ubuf.view_of())
+    assert raw_dfa_span_eq(find_bytes(wide_un, ubuf.view_of()), .Some(Span { lo: 1, hi: 72 }))
+
+    // Rejected high-byte lead of valid 2-byte UTF-8 (`0xc3 0x85`) retries 1 byte later at `0x85`.
+    let retry: Matcher = Matcher.compile(
+        "[\\x80-\\xc3].{70}[\\xf0-\\xff]", unicode: false, budget: .Runtime,
+    )?
+    assert retry.raw_dfa && retry.fwd.direct.len() == 0 && retry.un.trans.len() == 0
+    let rbuf: Vec<u8> = Vec.with_capacity<u8>(74)
+    rbuf.push_byte(0xc3u8); rbuf.push_byte(0x85u8)
+    for _i in 0..70 { rbuf.push_byte('x') }
+    rbuf.push_byte(0xf5u8)
+    assert raw_dfa_span_eq(find_bytes(retry, rbuf.view_of()), .Some(Span { lo: 1, hi: 73 }))
 }
 
 test "pure-byte flat DFA: differential parity against raw PikeVM" {

@@ -406,6 +406,7 @@ priv fn matcher_from_parsed(
     let over_nfa: bool = (budget is BudgetMode.Runtime)
         && pat_node_cost(parsed.parts, parsed.root) > MAX_NODES
     let raw_dfa: bool = parsed.raw_bytes && !parsed.raw_ill && !word_uni && !mixed_wb
+        && (wb == WB_NONE || parsed.builtin || pat_set_eq(parsed.sets.get(wb), pat_ascii_word()))
         && !parsed.has_lookaround && !parsed.has_lazy && !parsed.mixed_anchor
         && !parsed.has_multiline && !over_nfa && raw_sets_pure_bytes(parsed.sets)
     if parsed.raw_bytes && !raw_dfa {
@@ -421,19 +422,12 @@ priv fn matcher_from_parsed(
     let sh_conflict: bool = !wrap_word && ill_prev_word && pat_has_prev_wb(parsed.parts)
     let pike_only: bool = wide_any || parsed.mixed_anchor || parsed.has_multiline || mixed_wb || over_nfa
         || (parsed.has_lazy && (has_uni_nwb || sh_conflict))
+    let domain: PatDomain = if raw_dfa { .RawByte } else if parsed.raw_ill { .RawIll } else { .Scalar }
     let words: u64 = pat_sig_words(parsed.sets.len())
     let sig: buf<u64> = std.buf.filled<u64>(words, 0)
-    let pieces: buf<Piece> = if raw_dfa {
-        raw_byte_partition(parsed.sets, mut sig, words)
-    } else {
-        let split: buf<Piece> = pat_partition_mode(parsed.sets, mut sig, words, parsed.raw_ill)
-        let joined: buf<Piece> = if parsed.raw_ill {
-            move split
-        } else {
-            pat_coalesce_surrogates(move split)
-        }
-        pat_compact(joined, mut sig, words)
-    }
+    let split: buf<Piece> = pat_partition_mode(parsed.sets, mut sig, words, domain)
+    let joined: buf<Piece> = if domain is .Scalar { pat_coalesce_surrogates(move split) } else { move split }
+    let pieces: buf<Piece> = pat_compact(joined, mut sig, words)
     let count: u64 = sig.len() / words
     if count + 1 > PAT_CLASSES {
         // No scalar class ID can represent this alphabet in one mask. The byte VM
@@ -463,16 +457,12 @@ priv fn matcher_from_parsed(
     if pike_only || counted is .Some {
         let prog = match counted {
             .Some(run) => move run,
-            .None => if raw_dfa {
-                pike_compile_raw_prog(parsed, wrap_word, false, plan.inner, pike_cap)?
-            } else {
-                pike_compile_prog_with_cap(
-                    parsed, masks, count, word_mask, wrap_word, word_uni,
-                    plan.inner, alphabet.ascii[0..128], pike_cap,
-                )?
-            },
+            .None => pike_compile_prog_with_cap(
+                parsed, masks, count, word_mask, wrap_word, word_uni,
+                plan.inner, alphabet.ascii[0..128], pike_cap,
+            )?,
         }
-        return pike_only_matcher(count, move alphabet, parsed.anchored, prefilter, move wide, word_mask, move prog, wrap_word, ill_prev_word, word_uni)
+        return pike_only_matcher(count, fallback_alphabet(move alphabet, domain), parsed.anchored, prefilter, move wide, word_mask, move prog, wrap_word, ill_prev_word, word_uni)
     }
     let prog: PikeProg = if raw_dfa {
         pike_compile_raw_prog(parsed, wrap_word, false, plan.inner, pike_cap)?
@@ -501,7 +491,7 @@ priv fn matcher_from_parsed(
     let why: str = node_over(n)
     if why.len() > 0 {
         if raw_dfa || lazy_dfa || (budget is BudgetMode.Runtime) {
-            return pike_only_matcher(count, move alphabet, parsed.anchored, prefilter, .None, word_mask, move prog, wrap_word, ill_prev_word, word_uni)
+            return pike_only_matcher(count, fallback_alphabet(move alphabet, domain), parsed.anchored, prefilter, .None, word_mask, move prog, wrap_word, ill_prev_word, word_uni)
         }
         fail Refused { from: 0, to: tlen, why }
     }
@@ -509,14 +499,14 @@ priv fn matcher_from_parsed(
     let m: Matcher = match_dfa(n, lanes.nw, lanes.w, count + 1, MATCH_STATES, mut full, mut settled, mut blow)
     if !settled {
         if raw_dfa || lazy_dfa {
-            return pike_only_matcher(count, move alphabet, parsed.anchored, prefilter, .None, word_mask, move prog, wrap_word, ill_prev_word, word_uni)
+            return pike_only_matcher(count, fallback_alphabet(move alphabet, domain), parsed.anchored, prefilter, .None, word_mask, move prog, wrap_word, ill_prev_word, word_uni)
         }
         fail Refused { from: 0, to: tlen, why: "the pattern's assertions do not settle" }
     }
     if (blow || full) && !lazy_dfa && prog.teddy_full && (prog.teddy is .Some) {
         return Matcher {
             stride: count, next: std.buf.new<u16>(), accepts: std.buf.new<u64>(), inv: std.buf.new<u64>(),
-            alphabet, anchored: false, fwd: match_no_dfa(), un: match_no_dfa(),
+            alphabet: fallback_alphabet(move alphabet, domain), anchored: false, fwd: match_no_dfa(), un: match_no_dfa(),
             fast: false, skip: SkipKind.None, lead: LeadSkip.None,
             inner: InnerSkip.None, prefilter,
             wide: Option.None, word_mask, word_start: 1, prog: move prog, use_pike: false, wrap_word, ill_prev_word,
@@ -524,7 +514,7 @@ priv fn matcher_from_parsed(
         }
     }
     if (blow || full) && (raw_dfa || lazy_dfa || (budget is BudgetMode.Runtime)) {
-        return pike_only_matcher(count, move alphabet, parsed.anchored, prefilter, .None, word_mask, move prog, wrap_word, ill_prev_word, word_uni)
+        return pike_only_matcher(count, fallback_alphabet(move alphabet, domain), parsed.anchored, prefilter, .None, word_mask, move prog, wrap_word, ill_prev_word, word_uni)
     }
     if blow {
         let why: str = "the pattern asks for more compile work than the ConstBounded budget allows"
@@ -543,11 +533,11 @@ priv fn matcher_from_parsed(
     let classes: u64 = count + 1
     let has_flat: bool = true
     let fwd_states: u64 = m.accepts.len()
-    let fwd: Dfa = match_flat(m, classes, mut has_flat, raw_dfa)
+    let fwd: Dfa = match_flat(m, classes, mut has_flat, domain)
     let un_states: u64 = 0u64
     let un: Dfa = if has_flat && !parsed.anchored {
         match_unanchored(
-            mut n, lanes.nw, lanes.w, word_mask, all, classes, mut has_flat, mut un_states, raw_dfa,
+            mut n, lanes.nw, lanes.w, word_mask, all, classes, mut has_flat, mut un_states, domain,
         )
     } else {
         match_no_dfa()
@@ -573,13 +563,13 @@ priv fn matcher_from_parsed(
     }
     if !teddy_full && !lead_full {
         if fwd.trans.len() > 0u64 && fwd_states >= 2u64 && fwd_states <= DIRECT_MAX_STATES {
-            fwd.direct = match_build_direct(fwd, fwd_states, count, alphabet, 0xc000u32, raw_dfa)
+            fwd.direct = match_build_direct(fwd, fwd_states, count, alphabet, 0xc000u32, domain)
         }
         let un_hot: bool = has_flat && !parsed.anchored && (prog.teddy is .None)
             && (!(inner is .None) || ((lead is .None) && ((skip is .None) || (skip is .Range { .. }))))
         if un_hot && un_states >= 2u64 && un_states <= DIRECT_MAX_STATES {
             let un_tags: u32 = if eof_anchor is .Absent { 0xc000u32 } else { DPURE_MATCH_BIT }
-            un.direct = match_build_direct(un, un_states, count, alphabet, un_tags, raw_dfa)
+            un.direct = match_build_direct(un, un_states, count, alphabet, un_tags, domain)
         }
     }
     let non_ascii_pike: bool = has_uni_nwb || sh_conflict
@@ -610,98 +600,41 @@ priv fn raw_sets_pure_bytes(sets: buf<Set>) -> bool {
         let rs: buf<Chars> = sets.get(i).ranges
         for j in 0..rs.len() {
             let r: Chars = rs.get(j)
-            if (r.hi > 128 && r.lo < PAT_SCALARS) || r.hi > PAT_RAW_END { return false }
+            if pat_range_has_wide_scalar(r) || r.hi > PAT_RAW_END { return false }
         }
     }
     true
 }
 
-/// Collapse a 256-entry byte-to-class map into contiguous `Piece` runs covering `0..256`.
-priv fn raw_byte_pieces(cls: [u8; 256]) -> buf<Piece> {
-    let out: buf<Piece> = std.buf.new<Piece>()
-    for b: u64 in 0..256 { pat_push_piece(mut out, b, b + 1, cls[b].to_u64()) }
-    out
-}
-
-/// Partition `0..256` raw bytes by pure-byte `sets`, storing atom signatures in `sig` with the
-/// same layout as `pat_partition_mode` and reusing `pat_compact`. Stops early once surviving
-/// classes reach `PAT_CLASSES` so callers fall back to `byte_matcher`.
-@overflow(wrap)
-priv fn raw_byte_partition(sets: buf<Set>, mut sig: buf<u64>, words: u64) -> buf<Piece> {
-    let cls: [u8; 256] = [0u8; 256]
-    let split: [u8; 64] = [0u8; 64]
-    let split_gen: [u32; 64] = [0u32; 64]
-    let gen: u32 = 0u32
-    let n_classes: u64 = 1u64
-    for a in 0..sets.len() {
-        let rs: buf<Chars> = sets.get(a).ranges
-        if rs.len() == 0 { continue }
-        let word_idx: u64 = a >> 6
-        let bit: u64 = 1u64 << (a & 63)
-        gen = gen.wrapping_add(1u32)
-        if gen == 0u32 { split_gen = [0u32; 64]; gen = 1u32 }
-        for ri in 0..rs.len() {
-            let r: Chars = rs.get(ri)
-            let lo: u64 = if r.lo >= PAT_RAW_BASE { r.lo - PAT_RAW_BASE + 128 } else { r.lo }
-            let hi: u64 = if r.hi > PAT_RAW_BASE { r.hi - PAT_RAW_BASE + 128 } else { r.hi }
-            for b in lo..hi {
-                let c: u64 = cls[b].to_u64()
-                let k: u64 = if split_gen[c] == gen {
-                    split[c].to_u64()
-                } else {
-                    let base: u64 = c * words
-                    let nk: u64 = if (sig.get(base + word_idx) & bit) != 0 {
-                        c
-                    } else {
-                        let fresh: u64 = n_classes
-                        for w in 0..words {
-                            let v: u64 = sig.get(base + w)
-                            sig.push(if w == word_idx { v | bit } else { v })
-                        }
-                        n_classes = n_classes + 1
-                        fresh
-                    }
-                    split_gen[c] = gen
-                    split[c] = nk.to_u8()
-                    nk
-                }
-                cls[b] = k.to_u8()
-            }
-        }
-        if n_classes >= PAT_CLASSES {
-            let pieces: buf<Piece> = pat_compact(raw_byte_pieces(cls), mut sig, words)
-            n_classes = sig.len() / words
-            if n_classes >= PAT_CLASSES { return pieces }
-            for i in 0..pieces.len() {
-                let pc: Piece = pieces.get(i)
-                for b in pc.lo..pc.hi { cls[b] = pc.class.to_u8() }
-            }
-        }
+/// Replace a `PatDomain.RawByte` alphabet with `byte_matcher`'s one-class scalar table when
+/// returning a `raw_dfa: false` fallback `Matcher`, keeping `cells.len() == 1` and
+/// `has_fast_wide_class()` consistent.
+priv fn fallback_alphabet(move alphabet: Alphabet, domain: PatDomain) -> Alphabet {
+    if domain is .RawByte {
+        Alphabet { ascii: [0u8; 128], pages: std.buf.new<u16>(), cells: std.buf.one<u8>(0u8) }
+    } else {
+        alphabet
     }
-    pat_compact(raw_byte_pieces(cls), mut sig, words)
 }
 
-/// Build a 256-byte `Alphabet` from `pieces` covering `0..256`: `pages` stays empty, and `cells`
-/// has length 1 when all `128..256` share one class or length 128 (`cells[b - 128]`) otherwise.
+/// Build a 256-byte `Alphabet` from `PatDomain.RawByte` `pieces` covering `0..128` and
+/// `PAT_RAW_BASE..PAT_RAW_END`: `pages` stays empty, and `cells` has length 1 when all high
+/// bytes share one class or length 128 (`cells[b - 128]`) otherwise.
 priv fn raw_byte_alphabet(pieces: buf<Piece>) -> Alphabet {
     let ascii: [u8; 128] = [0u8; 128]
-    let hi: [u8; 128] = [0u8; 128]
     let q: u64 = 0
-    for b: u64 in 0..256 {
+    for b: u64 in 0..128 {
         while q + 1 < pieces.len() && pieces.get(q).hi <= b { q = q + 1 }
-        let c: u8 = pieces.get(q).class.to_u8()
-        if b < 128 { ascii[b] = c } else { hi[b - 128] = c }
+        ascii[b] = pieces.get(q).class.to_u8()
     }
-    let first: u8 = hi[0]
-    let uniform: bool = for i: u64 in 1..128 {
-        if hi[i] != first { break false }
-    } else { true }
-    let cells: buf<u8> = if uniform {
-        std.buf.one<u8>(first)
-    } else {
-        let out: buf<u8> = std.buf.filled<u8>(128, 0u8)
-        for i: u64 in 0..128 { out.set(i, hi[i]) }
-        out
+    if pat_ascii_wide(pieces) is .Some(k) {
+        return Alphabet { ascii, pages: std.buf.new<u16>(), cells: std.buf.one<u8>(k) }
+    }
+    let cells: buf<u8> = std.buf.filled<u8>(128, 0u8)
+    for i: u64 in 0..128 {
+        let s: u64 = PAT_RAW_BASE + i
+        while q + 1 < pieces.len() && pieces.get(q).hi <= s { q = q + 1 }
+        cells.set(i, pieces.get(q).class.to_u8())
     }
     Alphabet { ascii, pages: std.buf.new<u16>(), cells }
 }
@@ -747,7 +680,7 @@ priv fn byte_matcher(
 }
 
 /// The pattern's own table flattened for a scan; `fast` stays false when it would be too big.
-priv fn match_flat(m: Matcher, classes: u64, mut fast: bool, raw_dfa: bool = false) -> Dfa {
+priv fn match_flat(m: Matcher, classes: u64, mut fast: bool, domain: PatDomain) -> Dfa {
     let eof: u64 = classes - 1
     let all: u64 = if eof + 1 >= 64 { std.u64.MAX } else { (1u64 << (eof + 1)) - 1 }
     let states: u64 = m.accepts.len()
@@ -768,7 +701,7 @@ priv fn match_flat(m: Matcher, classes: u64, mut fast: bool, raw_dfa: bool = fal
                 let e: u32 = (to << shift.to_u64()).to_u32()
                 if acc != 0 {
                     e = e | MATCH_BIT
-                    if (acc & all) == all && (raw_dfa || inv_allows(m.inv, to)) {
+                    if (acc & all) == all && ((domain is .RawByte) || inv_allows(m.inv, to)) {
                         e = e | PURE_MATCH_BIT
                     }
                 }
@@ -786,12 +719,12 @@ priv fn match_flat(m: Matcher, classes: u64, mut fast: bool, raw_dfa: bool = fal
 /// Expand a compact flat `Dfa` (`states <= DIRECT_MAX_STATES`) into a power-of-two 256-entry
 /// `u16` table indexed by `(state << 8) + byte`, removing the `alphabet.ascii` load and
 /// `b < 128` branch on the hot scan path. Non-ASCII entries (`128..256`) hold `DWIDE_ENTRY` for
-/// scalar DFAs, or the direct byte transition when `raw_dfa` is true. `tag_mask` selects which
-/// high accept bits (`0xc000` or `DPURE_MATCH_BIT`) are copied onto live entries; EOF-only
+/// scalar DFAs, or the direct byte transition when `domain` is `.RawByte`. `tag_mask` selects
+/// which high accept bits (`0xc000` or `DPURE_MATCH_BIT`) are copied onto live entries; EOF-only
 /// `un.direct` omits `0x8000` and relies on loop-exit EOF checks at `d.len`.
 @overflow(wrap)
 priv fn match_build_direct(
-    dfa: Dfa, states: u64, eof: u64, alphabet: Alphabet, tag_mask: u32, raw_dfa: bool = false,
+    dfa: Dfa, states: u64, eof: u64, alphabet: Alphabet, tag_mask: u32, domain: PatDomain,
 ) -> buf<u16> {
     let trans: [u32] = dfa.trans.slice(0, dfa.trans.len())
     if states < 2u64 || states > DIRECT_MAX_STATES || eof == 0u64 || eof > 64u64 || trans.len == 0u64 {
@@ -825,7 +758,7 @@ priv fn match_build_direct(
             direct.set(base + b, rmap[alphabet.ascii[b].to_u64() & 63u64])
             b = b + 1u64
         }
-        if raw_dfa {
+        if domain is .RawByte {
             if alphabet.cells.len() == 1u64 {
                 let he: u16 = rmap[alphabet.cells.get(0).to_u64() & 63u64]
                 while b < 256u64 {
@@ -854,7 +787,7 @@ priv fn match_build_direct(
 /// optional and Kleene-star prefixes (`P*Q`, `P?Q`) are never absorbed into the idle state.
 priv fn match_unanchored(
     mut n: Nfa, start0: u64, start1: u64, word_mask: u64, all: u64, classes: u64,
-    mut fast: bool, mut out_states: u64, raw_dfa: bool = false,
+    mut fast: bool, mut out_states: u64, domain: PatDomain,
 ) -> Dfa {
     out_states = 0u64
     if !fast {
@@ -892,7 +825,7 @@ priv fn match_unanchored(
         return match_no_dfa()
     }
     let ok: bool = false
-    let dfa: Dfa = match_flat(m, classes, mut ok, raw_dfa)
+    let dfa: Dfa = match_flat(m, classes, mut ok, domain)
     if ok {
         out_states = m.accepts.len()
         dfa
