@@ -46,8 +46,8 @@ priv fn un_eof_prepare(m: Matcher, d: [u8], from: u64) -> EofPrep {
     }
     if max_bytes < d.len - from {
         let raw_tail: u64 = d.len - max_bytes
-        // Scalar DFAs (no `raw_bytes`, no `byte_empty_wb`) never start mid-scalar, even in `byte_mode`.
-        let tail: u64 = align_utf8_ceil(d, raw_tail)
+        // Pure-byte DFAs can start mid-scalar; scalar DFAs never do, even in `byte_mode`.
+        let tail: u64 = if m.raw_dfa { raw_tail } else { align_utf8_ceil(d, raw_tail) }
         if d.len - tail < m.prog.min_bytes { return .Miss }
         if tail > from && match_prev_ill(m, d, tail) { return .Bail(tail) }
         return .Scan(tail)
@@ -207,7 +207,7 @@ priv fn match_un_plain_direct_bool_from(m: Matcher, d: [u8], from: u64) -> FwdSt
     let s: u64 = init << 8u64
     let i: u64 = from
     let win_lo: u64 = from
-    if i < head.len() && head[i] < 128u8 {
+    if i < head.len() && (head[i] < 128u8 || m.raw_dfa) {
         // Require a 4 KiB clean prefix before splitting into 4 lanes so dense matches and dense
         // non-ASCII/boundary breaks skip newline-split setup and speculative lane work.
         let need_tail: bool = true
@@ -611,7 +611,7 @@ priv fn search_teddy_fwd(m: Matcher, td: Teddy, d: [u8], from: u64, mut bail: Op
         if failed >= 32 && failed * 64 > (lo - from + 64) {
             return fwd_fallback_or_bail(m, d, lo, mut bail)
         }
-        let w: u64 = match_utf8(d, lo)
+        let w: u64 = if m.raw_dfa { 1 } else { match_utf8(d, lo) }
         at = lo + (if w == 0 { 1 } else { w })
     }
     .None
