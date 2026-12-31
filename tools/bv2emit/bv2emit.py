@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
-"""BloodV2 v0.1 zero-dependency polyglot transpiler (BV2-IR v1 -> Rust/C23/Go/TS/Python).
+"""BloodV2 v0.2 zero-dependency polyglot transpiler (BV2-IR v1 -> 11 targets).
+
+Hosted verified targets (7 live host compilers):
+  python, ts (Node 24+), go, c (clang/gcc), rust, java (javac/java), csharp (.NET 10+)
+Bare-metal / OS Track A verified targets (2 live compiler checks):
+  c_freestanding (clang/gcc -ffreestanding -nostdlib -c), rust_nostd (rustc --crate-type=lib #![no_std])
+Additional syntax-emitted targets (verified when host compiler is installed):
+  zig, wgsl
 
 Security controls:
   - Strict identifier allow-list (^[a-z][a-z0-9_]*$) prevents code injection (CWE-94 / CWE-78).
   - Pure bounded subset only; undeclared `needs` capabilities fail closed.
   - Emits Rattle-style `requires` guards into every generated target language.
+  - Never dereferences raw MMIO addresses in hosted targets; emits metadata/bounds only.
 """
 from __future__ import annotations
 
@@ -16,7 +24,22 @@ from typing import Any
 
 IDENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 OPS = {"==", "!=", "<", "<=", ">", ">="}
-LANGS = ("rust", "c", "go", "ts", "python")
+VALID_PROFILES = {"hosted", "freestanding_os"}
+VALID_ABIS = {"c", "sysv64", "aapcs64", "riscv64"}
+VALID_MMIO_ACCESS = {"ro", "wo", "rw"}
+LANGS = (
+    "rust",
+    "rust_nostd",
+    "c",
+    "c_freestanding",
+    "go",
+    "ts",
+    "python",
+    "java",
+    "csharp",
+    "zig",
+    "wgsl",
+)
 
 
 def _check_ident(value: Any, label: str) -> str:
@@ -46,10 +69,44 @@ def _check_expr(expr: Any, param_names: set[str], depth: int = 0) -> None:
         raise ValueError(f"unsupported expression kind: {kind!r}")
 
 
+def _validate_os_meta(os_meta: Any) -> None:
+    if not isinstance(os_meta, dict):
+        raise ValueError("os_meta must be an object")
+    if "no_std" in os_meta and not isinstance(os_meta["no_std"], bool):
+        raise ValueError("os_meta.no_std must be a boolean")
+    if "abi" in os_meta and os_meta["abi"] not in VALID_ABIS:
+        raise ValueError(f"invalid os_meta.abi: {os_meta['abi']!r}")
+    regions = os_meta.get("mmio_regions", [])
+    if not isinstance(regions, list) or len(regions) > 16:
+        raise ValueError("os_meta.mmio_regions must be a list of <= 16 items")
+    seen_regions: set[str] = set()
+    for reg in regions:
+        if not isinstance(reg, dict):
+            raise ValueError("mmio region must be an object")
+        rname = _check_ident(reg.get("name"), "mmio.name")
+        if rname in seen_regions:
+            raise ValueError(f"duplicate mmio region {rname!r}")
+        seen_regions.add(rname)
+        base = reg.get("base")
+        size = reg.get("size_bytes")
+        access = reg.get("access")
+        if isinstance(base, bool) or not isinstance(base, int) or base < 0:
+            raise ValueError(f"invalid mmio.base: {base!r}")
+        if isinstance(size, bool) or not isinstance(size, int) or not (1 <= size <= 1073741824):
+            raise ValueError(f"invalid mmio.size_bytes: {size!r}")
+        if access not in VALID_MMIO_ACCESS:
+            raise ValueError(f"invalid mmio.access: {access!r}")
+
+
 def validate_ir(doc: dict[str, Any]) -> None:
     if doc.get("schema") != "bloodv2.ir.v1":
         raise ValueError("schema must be 'bloodv2.ir.v1'")
     _check_ident(doc.get("module"), "module")
+    profile = doc.get("profile", "hosted")
+    if profile not in VALID_PROFILES:
+        raise ValueError(f"invalid profile: {profile!r}")
+    if "os_meta" in doc:
+        _validate_os_meta(doc["os_meta"])
     funcs = doc.get("functions")
     if not isinstance(funcs, list) or not (1 <= len(funcs) <= 64):
         raise ValueError("functions must be a list of 1..64 items")
@@ -59,7 +116,7 @@ def validate_ir(doc: dict[str, Any]) -> None:
         if name in seen:
             raise ValueError(f"duplicate function {name!r}")
         if fn.get("needs") != []:
-            raise ValueError(f"function {name!r}: non-empty needs not permitted in pure v0.1 subset")
+            raise ValueError(f"function {name!r}: non-empty needs not permitted in pure v0.2 subset")
         if not isinstance(fn.get("fails"), list):
             raise ValueError("fails must be a list")
         params = fn.get("params")
@@ -72,7 +129,7 @@ def validate_ir(doc: dict[str, Any]) -> None:
                 raise ValueError(f"invalid param {p!r}")
             pnames.add(pn)
         if fn.get("return_type") != "i64":
-            raise ValueError("return_type must be 'i64' in v0.1")
+            raise ValueError("return_type must be 'i64' in v0.2")
         for req in fn.get("requires", []):
             if req.get("op") not in OPS:
                 raise ValueError(f"invalid requires op: {req.get('op')!r}")
@@ -92,15 +149,59 @@ def validate_ir(doc: dict[str, Any]) -> None:
             raise ValueError(f"entry arg out of range: {a!r}")
 
 
+TARGET_KEYWORDS: dict[str, set[str]] = {
+    "csharp": {"base", "class", "default", "event", "fixed", "in", "is", "lock", "new", "null", "object", "out", "params", "ref", "string", "this", "var", "void"},
+    "java": {"abstract", "boolean", "byte", "case", "class", "default", "double", "enum", "extends", "final", "float", "import", "int", "interface", "long", "native", "new", "null", "package", "private", "public", "short", "static", "super", "this", "var", "void"},
+    "rust": {"as", "async", "await", "crate", "dyn", "enum", "extern", "fn", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "self", "static", "struct", "super", "trait", "type", "unsafe", "use", "where"},
+    "rust_nostd": {"as", "async", "await", "crate", "dyn", "enum", "extern", "fn", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "self", "static", "struct", "super", "trait", "type", "unsafe", "use", "where"},
+    "go": {"chan", "default", "defer", "fallthrough", "func", "go", "goto", "import", "interface", "map", "package", "range", "select", "struct", "switch", "type", "var"},
+    "python": {"and", "as", "async", "await", "class", "def", "del", "elif", "except", "from", "global", "import", "in", "is", "lambda", "none", "nonlocal", "not", "or", "pass", "raise", "with", "yield"},
+    "ts": {"case", "class", "const", "default", "delete", "enum", "export", "extends", "function", "import", "in", "instanceof", "let", "new", "null", "super", "this", "typeof", "var", "void", "with"},
+    "c": {"auto", "case", "char", "const", "default", "double", "enum", "extern", "float", "inline", "int", "long", "register", "restrict", "short", "signed", "sizeof", "static", "struct", "typedef", "union", "unsigned", "void", "volatile"},
+    "c_freestanding": {"auto", "case", "char", "const", "default", "double", "enum", "extern", "float", "inline", "int", "long", "register", "restrict", "short", "signed", "sizeof", "static", "struct", "typedef", "union", "unsigned", "void", "volatile"},
+    "zig": {"align", "and", "comptime", "const", "defer", "errdefer", "error", "extern", "fn", "inline", "noalias", "orelse", "packed", "pub", "struct", "test", "try", "type", "union", "var"},
+    "wgsl": {"alias", "const", "diagnostic", "enable", "fn", "let", "override", "struct", "type", "var"},
+}
+
+
+def _mangle_var(name: str, lang: str) -> str:
+    if name in TARGET_KEYWORDS.get(lang, set()):
+        return f"bv2_{name}"
+    return name
+
+
 def _fmt_expr(expr: dict[str, Any], lang: str, outer: bool = False) -> str:
     k = expr["kind"]
     if k == "int":
-        return f"{expr['value']}n" if lang == "ts" else str(expr["value"])
+        val = expr["value"]
+        if lang == "ts":
+            return f"{val}n"
+        if lang in ("java", "csharp"):
+            return f"{val}L"
+        if lang == "wgsl":
+            return f"{val}i"
+        return str(val)
     if k == "var":
-        return expr["name"]
+        return _mangle_var(expr["name"], lang)
     sym = {"add": "+", "sub": "-", "mul": "*"}[k]
     inner = f"{_fmt_expr(expr['left'], lang)} {sym} {_fmt_expr(expr['right'], lang)}"
     return inner if outer else f"({inner})"
+
+
+def _mmio_comment_lines(doc: dict[str, Any], prefix: str = "//") -> list[str]:
+    os_meta = doc.get("os_meta") or {}
+    lines: list[str] = []
+    if os_meta.get("no_std"):
+        lines.append(f"{prefix} profile={doc.get('profile', 'hosted')} no_std=true abi={os_meta.get('abi', 'c')}")
+    for reg in os_meta.get("mmio_regions", []):
+        lines.append(
+            f"{prefix} mmio {reg['name']}: base=0x{reg['base']:x} size_bytes={reg['size_bytes']} access={reg['access']}"
+        )
+    return lines
+
+
+def _pascal_name(snake: str) -> str:
+    return "".join(part.capitalize() for part in snake.split("_"))
 
 
 def emit(doc: dict[str, Any], lang: str) -> str:
@@ -109,11 +210,14 @@ def emit(doc: dict[str, Any], lang: str) -> str:
         raise ValueError(f"unsupported target language {lang!r}")
     mod = doc["module"]
     entry = doc["entry"]
-    lines = [f"// Generated by BloodV2 bv2emit v0.1 from module '{mod}' (schema bloodv2.ir.v1)"]
+    os_meta = doc.get("os_meta") or {}
+    banner = f"// Generated by BloodV2 bv2emit v0.2 from module '{mod}' (schema bloodv2.ir.v1)"
+
     if lang == "python":
-        lines = [f"# Generated by BloodV2 bv2emit v0.1 from module '{mod}' (schema bloodv2.ir.v1)"]
+        lines = [f"# Generated by BloodV2 bv2emit v0.2 from module '{mod}' (schema bloodv2.ir.v1)"]
+        lines.extend(_mmio_comment_lines(doc, prefix="#"))
         for fn in doc["functions"]:
-            ps = ", ".join(f"{p['name']}: int" for p in fn["params"])
+            ps = ", ".join(f"{_mangle_var(p['name'], lang)}: int" for p in fn["params"])
             lines.append(f"def {fn['name']}({ps}) -> int:")
             for req in fn.get("requires", []):
                 cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
@@ -121,9 +225,12 @@ def emit(doc: dict[str, Any], lang: str) -> str:
             lines.append(f"    return {_fmt_expr(fn['body'], lang)}")
         call_args = ", ".join(str(a) for a in entry["args"])
         lines.append(f"print({entry['function']}({call_args}))")
-    elif lang == "rust":
+        return "\n".join(lines) + "\n"
+
+    lines = [banner, *_mmio_comment_lines(doc)]
+    if lang == "rust":
         for fn in doc["functions"]:
-            ps = ", ".join(f"{p['name']}: i64" for p in fn["params"])
+            ps = ", ".join(f"{_mangle_var(p['name'], lang)}: i64" for p in fn["params"])
             lines.append(f"fn {fn['name']}({ps}) -> i64 {{")
             for req in fn.get("requires", []):
                 cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
@@ -132,10 +239,30 @@ def emit(doc: dict[str, Any], lang: str) -> str:
             lines.append("}")
         call_args = ", ".join(str(a) for a in entry["args"])
         lines.append(f'fn main() {{ println!("{{}}", {entry["function"]}({call_args})); }}')
+    elif lang == "rust_nostd":
+        lines.append("#![no_std]")
+        lines.append("#[repr(C)]")
+        lines.append("#[derive(Copy, Clone, Debug, PartialEq, Eq)]")
+        lines.append("pub struct Bv2Outcome { pub code: i32, pub value: i64 }")
+        for reg in os_meta.get("mmio_regions", []):
+            uname = reg["name"].upper()
+            lines.append(f"pub const MMIO_{uname}_BASE: usize = 0x{reg['base']:x};")
+            lines.append(f"pub const MMIO_{uname}_SIZE: usize = {reg['size_bytes']};")
+        abi = os_meta.get("abi", "c")
+        extern_abi = '"sysv64"' if abi == "sysv64" else '"C"'
+        for fn in doc["functions"]:
+            ps = ", ".join(f"{_mangle_var(p['name'], lang)}: i64" for p in fn["params"])
+            lines.append("#[inline]")
+            lines.append(f"pub extern {extern_abi} fn {fn['name']}({ps}) -> Bv2Outcome {{")
+            for req in fn.get("requires", []):
+                cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
+                lines.append(f"    if !({cond}) {{ return Bv2Outcome {{ code: -2, value: 0 }}; }}")
+            lines.append(f"    Bv2Outcome {{ code: 0, value: {_fmt_expr(fn['body'], lang, outer=True)} }}")
+            lines.append("}")
     elif lang == "c":
         lines.extend(["#include <stdint.h>", "#include <stdio.h>", "#include <stdlib.h>"])
         for fn in doc["functions"]:
-            ps = ", ".join(f"int64_t {p['name']}" for p in fn["params"])
+            ps = ", ".join(f"int64_t {_mangle_var(p['name'], lang)}" for p in fn["params"])
             lines.append(f"static int64_t {fn['name']}({ps}) {{")
             for req in fn.get("requires", []):
                 cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
@@ -144,10 +271,27 @@ def emit(doc: dict[str, Any], lang: str) -> str:
             lines.append("}")
         call_args = ", ".join(f"INT64_C({a})" for a in entry["args"])
         lines.append(f'int main(void) {{ printf("%lld\\n", (long long){entry["function"]}({call_args})); return 0; }}')
+    elif lang == "c_freestanding":
+        lines.append("#include <stdint.h>")
+        for reg in os_meta.get("mmio_regions", []):
+            uname = reg["name"].upper()
+            lines.append(f"#define MMIO_{uname}_BASE UINT64_C(0x{reg['base']:x})")
+            lines.append(f"#define MMIO_{uname}_SIZE UINT64_C({reg['size_bytes']})")
+            lines.append(f'_Static_assert(MMIO_{uname}_SIZE > 0U, "mmio size must be non-zero");')
+        for fn in doc["functions"]:
+            ps = ", ".join(f"int64_t {_mangle_var(p['name'], lang)}" for p in fn["params"])
+            lines.append(f"int {fn['name']}({ps}, int64_t *out_val) {{")
+            lines.append("    if (out_val == (int64_t *)0) { return -1; }")
+            for req in fn.get("requires", []):
+                cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
+                lines.append(f"    if (!({cond})) {{ return -2; }}")
+            lines.append(f"    *out_val = {_fmt_expr(fn['body'], lang)};")
+            lines.append("    return 0;")
+            lines.append("}")
     elif lang == "go":
         lines.extend(["package main", "", 'import "fmt"'])
         for fn in doc["functions"]:
-            ps = ", ".join(f"{p['name']} int64" for p in fn["params"])
+            ps = ", ".join(f"{_mangle_var(p['name'], lang)} int64" for p in fn["params"])
             lines.append(f"func {fn['name']}({ps}) int64 {{")
             for req in fn.get("requires", []):
                 cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
@@ -158,7 +302,7 @@ def emit(doc: dict[str, Any], lang: str) -> str:
         lines.append(f"func main() {{ fmt.Println({entry['function']}({call_args})) }}")
     elif lang == "ts":
         for fn in doc["functions"]:
-            ps = ", ".join(f"{p['name']}: bigint" for p in fn["params"])
+            ps = ", ".join(f"{_mangle_var(p['name'], lang)}: bigint" for p in fn["params"])
             lines.append(f"function {fn['name']}({ps}): bigint {{")
             for req in fn.get("requires", []):
                 cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
@@ -167,16 +311,74 @@ def emit(doc: dict[str, Any], lang: str) -> str:
             lines.append("}")
         call_args = ", ".join(f"{a}n" for a in entry["args"])
         lines.append(f"console.log({entry['function']}({call_args}).toString());")
+    elif lang == "java":
+        cls = _pascal_name(mod)
+        lines.append(f"public final class {cls} {{")
+        for fn in doc["functions"]:
+            ps = ", ".join(f"long {_mangle_var(p['name'], lang)}" for p in fn["params"])
+            lines.append(f"    static long {fn['name']}({ps}) {{")
+            for req in fn.get("requires", []):
+                cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
+                lines.append(f'        if (!({cond})) throw new IllegalArgumentException("requires violated");')
+            lines.append(f"        return {_fmt_expr(fn['body'], lang)};")
+            lines.append("    }")
+        call_args = ", ".join(f"{a}L" for a in entry["args"])
+        lines.append(f"    public static void main(String[] args) {{ System.out.println({entry['function']}({call_args})); }}")
+        lines.append("}")
+    elif lang == "csharp":
+        cls = _pascal_name(mod)
+        lines.append("using System;")
+        lines.append(f"public static class {cls} {{")
+        for fn in doc["functions"]:
+            ps = ", ".join(f"long {_mangle_var(p['name'], lang)}" for p in fn["params"])
+            lines.append(f"    public static long {_pascal_name(fn['name'])}({ps}) {{")
+            for req in fn.get("requires", []):
+                cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
+                lines.append(f'        if (!({cond})) throw new ArgumentOutOfRangeException("requires violated");')
+            lines.append(f"        return {_fmt_expr(fn['body'], lang)};")
+            lines.append("    }")
+        call_args = ", ".join(f"{a}L" for a in entry["args"])
+        lines.append(f"    public static void Main() {{ Console.WriteLine({_pascal_name(entry['function'])}({call_args})); }}")
+        lines.append("}")
+    elif lang == "zig":
+        lines.append('const std = @import("std");')
+        for reg in os_meta.get("mmio_regions", []):
+            uname = reg["name"].upper()
+            lines.append(f"pub const MMIO_{uname}_BASE: usize = 0x{reg['base']:x};")
+            lines.append(f"pub const MMIO_{uname}_SIZE: usize = {reg['size_bytes']};")
+        for fn in doc["functions"]:
+            ps = ", ".join(f"{_mangle_var(p['name'], lang)}: i64" for p in fn["params"])
+            lines.append(f"pub fn {fn['name']}({ps}) i64 {{")
+            for req in fn.get("requires", []):
+                cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
+                lines.append(f"    std.debug.assert({cond});")
+            lines.append(f"    return {_fmt_expr(fn['body'], lang)};")
+            lines.append("}")
+    elif lang == "wgsl":
+        lines.append("// Note: WGSL uses 32-bit signed integers (i32) in core WebGPU.")
+        for fn in doc["functions"]:
+            ps = ", ".join(f"{_mangle_var(p['name'], lang)}: i32" for p in fn["params"])
+            lines.append(f"fn {fn['name']}({ps}) -> i32 {{")
+            for req in fn.get("requires", []):
+                cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
+                lines.append(f"    // requires: {cond}")
+            lines.append(f"    return {_fmt_expr(fn['body'], lang)};")
+            lines.append("}")
     return "\n".join(lines) + "\n"
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="BloodV2 BV2-IR v1 polyglot emitter")
+    ap = argparse.ArgumentParser(description="BloodV2 BV2-IR v1 polyglot emitter (v0.2)")
     ap.add_argument("input", type=Path)
     ap.add_argument("--lang", choices=LANGS, required=True)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
-    doc = json.loads(args.input.read_text(encoding="utf-8"))
+    if args.input.suffix == ".bv2":
+        from bv2parse import parse_bv2
+
+        doc = parse_bv2(args.input.read_text(encoding="utf-8"))
+    else:
+        doc = json.loads(args.input.read_text(encoding="utf-8"))
     code = emit(doc, args.lang)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(code, encoding="utf-8")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Differential roundtrip tests: emit BV2-IR v1 to Rust, C23, Go, TS, Python and verify via real host compilers."""
+"""Differential roundtrip tests: BV2-IR v1 + `.bv2` parser -> 7 live hosted + 2 freestanding OS compilers."""
 from __future__ import annotations
 
 import json
@@ -10,13 +10,17 @@ import unittest
 from pathlib import Path
 
 from bv2emit import emit, validate_ir
+from bv2parse import ParseError, parse_bv2
 
-SAMPLE = Path(__file__).resolve().parents[2] / "examples" / "bv2" / "math_guard.bv2.json"
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples" / "bv2"
+SAMPLE_JSON = EXAMPLES / "math_guard.bv2.json"
+SAMPLE_KERNEL = EXAMPLES / "kernel_mmio_guard.bv2"
 
 
 class Bv2EmitDifferentialTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.doc = json.loads(SAMPLE.read_text(encoding="utf-8"))
+        self.doc = json.loads(SAMPLE_JSON.read_text(encoding="utf-8"))
+        self.kernel_doc = parse_bv2(SAMPLE_KERNEL.read_text(encoding="utf-8"))
 
     def test_rejects_injection_and_undeclared_needs(self) -> None:
         bad_id = json.loads(json.dumps(self.doc))
@@ -29,7 +33,42 @@ class Bv2EmitDifferentialTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_ir(bad_needs)
 
-    def test_all_five_targets_match_expected_output(self) -> None:
+        with self.assertRaises(ParseError):
+            parse_bv2("module m; fn f(x: i64) -> i64 needs [net.http] { x } entry f(1);")
+
+    def test_kernel_bv2_parser_and_syntax_targets(self) -> None:
+        validate_ir(self.kernel_doc)
+        self.assertEqual(self.kernel_doc["profile"], "freestanding_os")
+        self.assertTrue(self.kernel_doc["os_meta"]["no_std"])
+        self.assertEqual(self.kernel_doc["os_meta"]["mmio_regions"][0]["base"], 0x10000000)
+
+        zig_src = emit(self.kernel_doc, "zig")
+        self.assertIn("MMIO_UART0_BASE: usize = 0x10000000;", zig_src)
+        wgsl_src = emit(self.kernel_doc, "wgsl")
+        self.assertIn("fn uart_reg_offset(", wgsl_src)
+
+    def test_freestanding_os_targets_compile_on_host(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            cc = shutil.which("clang") or shutil.which("gcc")
+            if cc:
+                c_f = d / "kernel_mmio.c"
+                o_f = d / "kernel_mmio.o"
+                c_f.write_text(emit(self.kernel_doc, "c_freestanding"), encoding="utf-8")
+                subprocess.check_call(
+                    [cc, "-std=c17", "-ffreestanding", "-nostdlib", "-Wall", "-Wextra", "-c", str(c_f), "-o", str(o_f)]
+                )
+                self.assertTrue(o_f.exists())
+            if shutil.which("rustc"):
+                rs_f = d / "kernel_mmio.rs"
+                rmeta = d / "libkernel_mmio.rmeta"
+                rs_f.write_text(emit(self.kernel_doc, "rust_nostd"), encoding="utf-8")
+                subprocess.check_call(
+                    ["rustc", "--crate-type=lib", "--emit=metadata", str(rs_f), "-o", str(rmeta)]
+                )
+                self.assertTrue(rmeta.exists())
+
+    def test_all_seven_hosted_targets_match_expected_output(self) -> None:
         expected = "142"
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
@@ -50,7 +89,7 @@ class Bv2EmitDifferentialTest(unittest.TestCase):
                 go_f.write_text(emit(self.doc, "go"), encoding="utf-8")
                 self.assertEqual(subprocess.check_output(["go", "run", str(go_f)], text=True).strip(), expected)
 
-            # 4. C23 (clang or gcc)
+            # 4. C17 (clang or gcc)
             cc = shutil.which("clang") or shutil.which("gcc")
             if cc:
                 c_f = d / "main.c"
@@ -66,6 +105,28 @@ class Bv2EmitDifferentialTest(unittest.TestCase):
                 rs_f.write_text(emit(self.doc, "rust"), encoding="utf-8")
                 subprocess.check_call(["rustc", "-O", str(rs_f), "-o", str(rs_bin)])
                 self.assertEqual(subprocess.check_output([str(rs_bin)], text=True).strip(), expected)
+
+            # 6. Java (javac + java)
+            if shutil.which("javac") and shutil.which("java"):
+                java_f = d / "MathGuard.java"
+                java_f.write_text(emit(self.doc, "java"), encoding="utf-8")
+                subprocess.check_call(["javac", str(java_f)])
+                self.assertEqual(
+                    subprocess.check_output(["java", "-cp", str(d), "MathGuard"], text=True).strip(),
+                    expected,
+                )
+
+            # 7. C# (.NET 10+ file-based run)
+            if shutil.which("dotnet"):
+                ver = subprocess.check_output(["dotnet", "--version"], text=True).strip()
+                major = int(ver.split(".")[0]) if ver[:1].isdigit() else 0
+                if major >= 10:
+                    cs_f = d / "math_guard.cs"
+                    cs_f.write_text(emit(self.doc, "csharp"), encoding="utf-8")
+                    self.assertEqual(
+                        subprocess.check_output(["dotnet", "run", str(cs_f)], text=True).strip(),
+                        expected,
+                    )
 
 
 if __name__ == "__main__":

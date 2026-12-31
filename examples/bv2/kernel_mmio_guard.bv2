@@ -1,0 +1,21 @@
+// BloodV2 Track A (OS/Kernel/Bare-Metal) pure MMIO offset guard example.
+// Compile to freestanding C (-ffreestanding -nostdlib) and Rust (#![no_std]).
+module kernel_mmio_guard;
+
+#[profile(freestanding_os)]
+#[no_std]
+#[abi(sysv64)]
+#[mmio(name = uart0, base = 0x10000000, size_bytes = 4096, access = rw)]
+
+fn uart_reg_offset(base_off: i64, lane: i64, stride: i64) -> i64
+    needs []
+    fails []
+    requires(base_off >= 0)
+    requires(lane >= 0)
+    requires(stride >= 1)
+    requires(base_off + lane * stride < 4096)
+{
+    base_off + lane * stride
+}
+
+entry uart_reg_offset(16, 3, 4);
