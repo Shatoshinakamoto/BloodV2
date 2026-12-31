@@ -1,62 +1,84 @@
 # BloodV2 — Universal Effect-Bounded IR & Polyglot Compiler Master Plan
 
-`BloodV2` is a **public fork of [`anomalyco/blood`](https://github.com/anomalyco/blood) (MIT)** exploring a single compact, effect-bounded authoring language & IR (**`BV2-IR v1`**) that emits idiomatic, **native-compiler-verified** source code across modern, game-dev, shader, HDL, scientific, and legacy programming languages — paired with fast inner-loop check workflows inspired by [`rysana-os/ftlc`](https://github.com/rysana-os/ftlc) (tracked read-only as `upstream-ftlc`; **we do NOT use the trademarked "FTLC" name or logo**).
+`BloodV2` is a **public fork of [`anomalyco/blood`](https://github.com/anomalyco/blood) (MIT)** paired with our sibling fast-check polyglot compiler fork **[`Shatoshinakamoto/nexus-polycc`](https://github.com/Shatoshinakamoto/nexus-polycc)** (public fork of [`rysana-os/ftlc`](https://github.com/rysana-os/ftlc), MIT + runtime exception — renamed to respect Rysana, Inc.'s trademark on `"FTLC"`).
 
-> **Honesty Rule:** Every language backend is tracked strictly by empirical status (`planned` | `ir-mapped` | `prototype` | `verified-roundtrip` | `production`). Unbuilt targets are never claimed functional.
+**Goal:** Give LLMs and developers **one fast, compact, effect-bounded authoring language & IR (`BV2-IR v1`)** with lexical ownership, `needs`/`fails`/`provide` capability bounds, and `requires`/`ensures` formal invariants that lowers cleanly into **every major programming language category** — **full Operating Systems & kernels**, **systems & apps**, **web & cloud**, **game engines & GPU shaders**, **AI/ML & data**, **formal proofs**, **HDL/hardware**, and **legacy/historical ecosystems** — while keeping **100% native compiler verification** and tracking live spec/version evolution.
+
+> **Honesty Rule:** Every language target carries an explicit empirical status (`verified-roundtrip` | `prototype` | `ir-mapped` | `planned`). Unbuilt targets are never claimed functional.
 
 ---
 
-## 1. Architecture
+## 1. Architecture & Dual-Compiler Loop
 
 ```text
-BloodV2 Source (.blood / .bv2)
-   │   (lexical ownership + needs/fails/provide + requires/ensures)
-   ▼
-Single-Process Fast Front-End (<250 ms inner check target)
+BloodV2 Source (.blood / .bv2)   [edition-pinned + needs/fails/provide + requires/ensures]
    │
    ▼
-BV2-IR v1  (schemas/bv2-ir-v1.schema.json — deterministic typed JSON/CBOR + source spans)
-   │
-   ├── Tier 1 (prototype verified in tools/bv2emit/!): Rust · C23 · Go · TypeScript · Python
-   ├── Tier 2 (planned): Zig · C# · Java · Kotlin · Swift · Wasm · GDScript · UE5 C++ · Luau · HLSL/GLSL/WGSL/MSL
-   ├── Tier 3 (planned): Haskell · OCaml · Elixir/Erlang · Scala · Clojure · F# · Julia · R · SQL · Lean 4 / Coq / Rattle
-   ├── Tier 4 (planned): Verilog/SystemVerilog · VHDL · Chisel · x86-64/ARM64/RISC-V ASM · freestanding C
-   └── Tier 5 (planned): C89/C99 · Fortran · COBOL · Pascal/Delphi · Ada/SPARK · Perl · PHP · Ruby · Bash/PowerShell · Obj-C · Lisp/Scheme/Prolog · BASIC/VB.NET
+Single-Process Fast Front-End (<250 ms inner check target; Blood semantics + polycc-style caching)
    │
    ▼
-Real Native Host Compiler + Differential Test Gate
-   (rustc / clang / gcc / msvc / go / node-ts / python / verilator / ...)
+BV2-IR v1 (+ edition/ABI/no_std/target-island extensions)
+   │
+   ├── Track A — OS, Kernel, Firmware & Bare-Metal (FIRST-CLASS PILLAR!)
+   ├── Track B — Core Systems, Desktop, Mobile, Web & Cloud (5 verified in tools/bv2emit/)
+   ├── Track C — Game Dev, 3D Blueprints, GPU Shaders & Compute Kernels
+   ├── Track D — Functional, Scientific, Data, Smart Contracts & Formal Proofs
+   ├── Track E — Hardware Description (HDL), Assembly & Intermediate Representations
+   └── Track F — Legacy, Historical, Shell, Config/IaC & Markup Interop
+   │
+   ▼
+Native Host Compiler + Differential Test Gate
+   (rustc / clang / gcc / msvc / go / node-ts / python / ld / qemu / verilator / ...)
 ```
 
-## 2. Semantic Fidelity & Safety Contracts
+---
 
-- **Identifier allow-listing (`CWE-94` / `CWE-78`):** Every module, function, parameter, and type identifier is validated strictly before emission.
-- **Explicit capabilities (`needs`/`fails`/`provide`):** Functions declaring `needs: ["fs.workspace.ro"]` vs `needs: []` carry those bounds directly into `BV2-IR v1` comments/traits/types across every target language.
-- **Pre/post-conditions (`requires`/`ensures`):** Lowered to runtime assertions (`assert` / `debug_assert!` / `if` checks) in target code and ready for formal verifiers (`Rattle` / `Lean` / `Kani` / `CBMC`).
-- **Target-specific escapes:** Hardware MMIO, inline assembly, UE5 reflection macros (`UCLASS`/`UPROPERTY`), Verilog clock domains, and COBOL `COMP-3` decimals stay explicit typed `extern_target(...)` islands rather than leaky abstractions.
-- **Never trust transpiled output blindly:** Every backend runs the target's real native compiler and compares stdout/exit codes against the reference runner (`tools/bv2emit/test_bv2emit.py`).
+## 2. First-Class Track A: Operating System, Kernel, Firmware & Driver Development
 
-## 3. Language Status Matrix
+BloodV2 explicitly supports **OS/kernel developers** — not just app/game developers — via explicit `no_std` / `freestanding` / `ring0` attributes and typed `extern_target(...)` islands:
 
-| Status | Languages |
-|---|---|
-| **`verified-roundtrip` (v0.1 `bv2emit` prototype)** | **Rust (`rustc`)**, **C23 (`clang`/`gcc`)**, **Go (`go`)**, **TypeScript (`node`)**, **Python (`python`)** |
-| **`planned` — Tier 1 Systems & App** | Zig, C++23, C#/.NET, Java, Kotlin, Swift, `wasm32-wasip2` |
-| **`planned` — Tier 2 Game Dev & Shaders** | GDScript (Godot 4), Unreal Engine 5 C++ wrappers, Unity C#, Lua/Luau, HLSL, GLSL, WGSL, MSL |
-| **`planned` — Tier 3 Functional, Data & Proof** | Haskell, OCaml, Elixir, Erlang, Scala, Clojure, F#, Julia, R, SQL, Lean 4, Coq, Rattle |
-| **`planned` — Tier 4 HDL & Bare-Metal** | Verilog/SystemVerilog, VHDL, Chisel, x86-64/ARM64/RISC-V ASM, freestanding kernel C |
-| **`planned` — Tier 5 Legacy & Historical** | C89/C99, Fortran 77/90/2023, COBOL, Pascal/Delphi, Ada/SPARK, Perl, PHP, Ruby, Bash/PowerShell, Objective-C, Common Lisp/Scheme/Prolog, Classic BASIC/VB.NET |
+| OS Layer | Required Primitives in `BV2-IR` | Native Emission Targets | Verification Harness |
+|---|---|---|---|
+| **Bootloaders & Early Init** | Entry symbols (`_start`, `efi_main`), linker sections (`.text.boot`, `.bss`), alignment, Multiboot2 / Limine / UEFI headers | Freestanding C23, Rust `no_std`, x86-64 / ARM64 / RISC-V ASM, `.ld` linker scripts | QEMU + OVMF + `objdump`/`readelf` |
+| **Memory & Virtualization** | Volatile MMIO reads/writes (`mmio_read/write`), atomic ordering (`Relaxed/Acquire/Release/SeqCst`), page-table bitfields, custom bump/slab/buddy allocators (`no_heap`) | Rust `core`, C11/C23, Zig, Hare | Miri / ASan / UBSan / QEMU |
+| **Interrupts, Traps & Concurrency** | ISR ABI wrappers, spinlocks, RCU/lock-free primitives, CPU barriers/fences, per-CPU storage, `#[repr(C, packed)]` | x86-64/ARM64/RISC-V ASM + C/Rust | QEMU SMP + Loom/Kani |
+| **Kernel Modules & Patches** | Linux `Kconfig`/`Makefile`/Rust-for-Linux wrappers, Windows **WDM/KMDF/UMDF**, macOS **XNU DriverKit**, BSD modules, **eBPF/BPF** verifiers | Linux C11/Rust, Windows C/C++, eBPF bytecode | `clang`/`gcc`/`bpftool`/KUnit (inside VM, `CCR-6`!) |
+| **Microkernels & RTOS** | Capability tables, IPC endpoints, **seL4 / Zircon / Redox / Zephyr / FreeRTOS / Embassy**, bare-metal MCUs (STM32, ESP32-C3, RP2040/RP2350) | C99/C11, Rust `no_std`, Ada/SPARK | QEMU / Renode / hardware-in-loop |
+| **Drivers & Hardware Buses** | DMA ring buffers, PCIe/BAR mapping, NVMe, VirtIO, USB, HID, DRM/KMS GPU, NIC/DPDK | C23, Rust `no_std`, Zig | QEMU VirtIO + Coccinelle/Sparse |
 
-## 4. Deferred Track: Hermetic Polyglot Sandbox & Virtual Environments
+---
 
-Running 50+ target compilers safely without polluting the host requires a separate backend-neutral sandbox runner (tracked under `Nexus-Mono-Repo` `CCR-6`):
-- **WASI Component Model** for pure compute modules.
-- **Rootless Bubblewrap (Linux) / Podman / OCI images** for polyglot toolchains.
-- **Windows Job Objects / AppContainer** for Windows native checks.
-- **Firecracker / QEMU microVMs** for kernel/OS/driver targets.
+## 3. Comprehensive Language Catalog (Modern, Versioned, Specialized & Legacy)
 
-## 5. Companion Upstreams & Licenses
+| Track | Status | Languages & Living Version Tracks |
+|---|---|---|
+| **B1 — Verified v0.1 (`tools/bv2emit/`)** | **`verified-roundtrip`** | **Rust** (`2021`/`2024`/`next`), **C** (`C89`/`C99`/`C11`/`C17`/`C23`/`C2y`), **Go** (`1.22`–`1.26+`), **TypeScript** (`5.x`/`6.x`, Node 24+), **Python** (`3.10`–`3.14+`) |
+| **B2 — Modern Systems & App** | `planned` | **C++** (`11`/`14`/`17`/`20`/`23`/`26`), **Zig**, **C# / .NET** (`10`–`14`), **Java** (`8`/`11`/`17`/`21`/`25`), **Kotlin**, **Swift** (`5`/`6`), **Dart**, **Objective-C / Objective-C++**, **Groovy**, **Scala**, **Mojo**, **Odin**, **Hare**, **V**, **Nim**, **Crystal**, **D**, **Austral**, **Vale**, **Carbon**, **Hylo**, **Roc**, **Blood** (upstream), **WebAssembly (`wasm32-wasip2` / GC / Component Model)** |
+| **C — Game Dev, Spatial & GPU Compute** | `planned` | **GDScript (Godot 4)**, **Unreal Engine 5 C++ (`UCLASS`/`UPROPERTY` wrappers)**, **Blueprint IR (`U39`)**, **Verse (UEFN)**, **Unity C#**, **Lua / Luau (Roblox)**, **AngelScript**, **Squirrel**, **Wren**, **HLSL**, **GLSL**, **WGSL**, **MSL (Metal)**, **SPIR-V**, **CUDA C++**, **HIP / ROCm**, **SYCL**, **OpenCL**, **PTX / SASS**, **TileLang**, **Triton** |
+| **D — Functional, Logic, Data, Scientific & Proofs** | `planned` | **Haskell**, **OCaml**, **Gleam**, **Elixir**, **Erlang**, **Clojure / ClojureScript**, **F#**, **PureScript**, **Elm**, **Idris 2**, **Agda**, **Lean 4**, **Coq / Rocq**, **Isabelle**, **F\***, **Dafny**, **Rattle**, **Julia**, **R**, **MATLAB / Octave**, **Wolfram**, **SAS**, **Stata**, **SQL** (`ANSI`, `Postgres`, `SQLite`, `DuckDB`, `MySQL`, `T-SQL`, `PL/SQL`), **GraphQL**, **Solidity**, **Vyper**, **Move**, **Cairo** |
+| **E — Hardware (HDL), Low-Level & IRs** | `planned` | **SystemVerilog / Verilog**, **VHDL**, **Chisel**, **Bluespec**, **Amaranth**, **x86-64 / ARM64 / RISC-V / MIPS / PowerPC / WASM Text (`.wat`)**, **BPF / eBPF**, **LLVM IR**, **MLIR**, **QBE**, **Cranelift IR**, **CIRCT** |
+| **F — Legacy, Historical, Shell, Config & Docs** | `planned` | **Fortran** (`66`/`77`/`90`/`2003`/`2023`), **COBOL** (`85`/`2002`/`2023`, `COMP-3` decimals), **Pascal / Object Pascal / Delphi**, **Ada / SPARK**, **Modula-2 / Oberon / Eiffel**, **ALGOL / Simula / Smalltalk**, **APL / J / K / BQN**, **Forth / Factor**, **Prolog / Mercury / Datalog**, **Perl**, **PHP / Hack**, **Ruby**, **Tcl**, **Awk / sed**, **Bash / POSIX `sh` / Zsh / Fish / PowerShell / Batch**, **ActionScript / CoffeeScript / ABAP / Apex / RPG / Classic BASIC / VB6 / VB.NET**, **Common Lisp / Scheme / Racket / Emacs Lisp**, **PostScript / TeX / XSLT**, **Nix / HCL (Terraform) / Starlark / Jsonnet / Rego / Protobuf / Cap'n Proto / FlatBuffers / HTML / CSS / SVG / XML / JSON / YAML / TOML** |
+
+---
+
+## 4. Living Spec-Evolution & Version-Drift System
+
+Languages continuously evolve (e.g., Rust 2024 → 2027, C23 → C2y, C++23 → C++26, Python 3.13 → 3.14+). Each backend manifest pins:
+- `target_id` + `edition` (e.g., `rust@2024`, `c@c23`, `cpp@c++23`)
+- `supported_features[]` & `deprecated_features[]`
+- `compiler_version_range` + `conformance_suite_sha256`
+- Automated CI matrix checking emitted code against *both* current stable and next-edition flags — failing loudly when an upstream language change alters semantics!
+
+---
+
+## 5. Deferred Track: Hermetic Polyglot Sandbox & Virtual Environments (`CCR-6`)
+
+Compiling and differentially testing 100+ target languages safely without installing every toolchain on the host stays decoupled in the backend-neutral sandbox track: **WASI Component Model**, rootless **Bubblewrap** (Linux), **Podman/OCI** toolchain images, **Windows Job Objects / AppContainer**, and **Firecracker/QEMU microVMs** (mandatory for OS/kernel/driver targets!).
+
+---
+
+## 6. Upstreams & Legal Compliance
 
 - `upstream-blood` → [`anomalyco/blood`](https://github.com/anomalyco/blood) (`dev`, **MIT**, Copyright (c) 2026 Anomaly).
-- `upstream-ftlc` → [`rysana-os/ftlc`](https://github.com/rysana-os/ftlc) (`master`, **MIT + runtime exception**, Copyright (c) 2026 Rysana, Inc.; **FTLC name/logo trademarked** — design reference only, no FTLC source code copied).
-- See [BLOODV2-UPSTREAM-SYNC.md](BLOODV2-UPSTREAM-SYNC.md) and `THIRD-PARTY-NOTICES.md`.
+- `upstream-ftlc` → [`rysana-os/ftlc`](https://github.com/rysana-os/ftlc) (`master`, **MIT + runtime exception**, Copyright (c) 2026 Rysana, Inc.; `"FTLC"` name/logo trademarked — sibling fork named **`Shatoshinakamoto/nexus-polycc`**!).
+- Never execute generated code outside a sandbox (`CCR-6`, `CWE-78`, `CWE-94`). Always inspect `blood lint --fix` diffs (`anomalyco/blood#4980`).
