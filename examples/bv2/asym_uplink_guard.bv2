@@ -1,0 +1,22 @@
+// BloodV2 pure Whitepaper v3 300/30 Mbps consumer safe-uplink guard.
+// Encodes max_safe_up_mbps = up_mbps / 2 using pure integer arithmetic
+// (2 * alloc_mbps <= up_mbps, bounded by alloc_mbps <= up_mbps to prevent overflow)
+// so consumer asymmetric lines retain >= 50% uplink headroom with zero capabilities.
+module asym_uplink_guard;
+
+fn safe_uplink_headroom_mbps(down_mbps: i64, up_mbps: i64, alloc_mbps: i64) -> i64
+    needs []
+    fails []
+    requires(down_mbps >= 1)
+    requires(down_mbps <= 100000)
+    requires(up_mbps >= 1)
+    requires(up_mbps <= 100000)
+    requires(down_mbps >= up_mbps)
+    requires(alloc_mbps >= 0)
+    requires(alloc_mbps <= up_mbps)
+    requires(2 * alloc_mbps <= up_mbps)
+{
+    up_mbps - alloc_mbps
+}
+
+entry safe_uplink_headroom_mbps(300, 30, 15);

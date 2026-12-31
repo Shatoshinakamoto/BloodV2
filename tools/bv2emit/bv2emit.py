@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""BloodV2 v0.2 zero-dependency polyglot transpiler (BV2-IR v1 -> 11 targets).
+"""BloodV2 v0.2 zero-dependency polyglot transpiler (BV2-IR v1 -> 12 targets).
 
-Hosted verified targets (7 live host compilers):
-  python, ts (Node 24+), go, c (clang/gcc), rust, java (javac/java), csharp (.NET 10+)
+Hosted verified targets (8 live host compilers):
+  python, ts (Node 24+), go, c (clang/gcc), cpp (C++20 clang++/g++), rust, java (javac/java), csharp (.NET 10+)
 Bare-metal / OS Track A verified targets (2 live compiler checks):
   c_freestanding (clang/gcc -ffreestanding -nostdlib -c), rust_nostd (rustc --crate-type=lib #![no_std])
 Additional syntax-emitted targets (verified when host compiler is installed):
@@ -32,6 +32,7 @@ LANGS = (
     "rust_nostd",
     "c",
     "c_freestanding",
+    "cpp",
     "go",
     "ts",
     "python",
@@ -159,6 +160,21 @@ TARGET_KEYWORDS: dict[str, set[str]] = {
     "ts": {"case", "class", "const", "default", "delete", "enum", "export", "extends", "function", "import", "in", "instanceof", "let", "new", "null", "super", "this", "typeof", "var", "void", "with"},
     "c": {"auto", "case", "char", "const", "default", "double", "enum", "extern", "float", "inline", "int", "long", "register", "restrict", "short", "signed", "sizeof", "static", "struct", "typedef", "union", "unsigned", "void", "volatile"},
     "c_freestanding": {"auto", "case", "char", "const", "default", "double", "enum", "extern", "float", "inline", "int", "long", "register", "restrict", "short", "signed", "sizeof", "static", "struct", "typedef", "union", "unsigned", "void", "volatile"},
+    "cpp": {
+        "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor",
+        "bool", "break", "case", "catch", "char", "char8_t", "char16_t", "char32_t",
+        "class", "compl", "concept", "const", "consteval", "constexpr", "constinit",
+        "const_cast", "continue", "co_await", "co_return", "co_yield", "decltype",
+        "default", "delete", "do", "double", "dynamic_cast", "else", "enum",
+        "explicit", "export", "extern", "false", "float", "for", "friend", "goto",
+        "if", "inline", "int", "long", "mutable", "namespace", "new", "noexcept",
+        "not", "not_eq", "nullptr", "operator", "or", "or_eq", "private",
+        "protected", "public", "register", "reinterpret_cast", "requires", "return",
+        "short", "signed", "sizeof", "static", "static_assert", "static_cast",
+        "struct", "switch", "template", "this", "thread_local", "throw", "true",
+        "try", "typedef", "typeid", "typename", "union", "unsigned", "using",
+        "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq",
+    },
     "zig": {"align", "and", "comptime", "const", "defer", "errdefer", "error", "extern", "fn", "inline", "noalias", "orelse", "packed", "pub", "struct", "test", "try", "type", "union", "var"},
     "wgsl": {"alias", "const", "diagnostic", "enable", "fn", "let", "override", "struct", "type", "var"},
 }
@@ -288,6 +304,18 @@ def emit(doc: dict[str, Any], lang: str) -> str:
             lines.append(f"    *out_val = {_fmt_expr(fn['body'], lang)};")
             lines.append("    return 0;")
             lines.append("}")
+    elif lang == "cpp":
+        lines.extend(["#include <cstdint>", "#include <iostream>", "#include <stdexcept>"])
+        for fn in doc["functions"]:
+            ps = ", ".join(f"std::int64_t {_mangle_var(p['name'], lang)}" for p in fn["params"])
+            lines.append(f"static std::int64_t {fn['name']}({ps}) {{")
+            for req in fn.get("requires", []):
+                cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
+                lines.append(f'    if (!({cond})) {{ throw std::invalid_argument("requires violated"); }}')
+            lines.append(f"    return {_fmt_expr(fn['body'], lang)};")
+            lines.append("}")
+        call_args = ", ".join(f"INT64_C({a})" for a in entry["args"])
+        lines.append(f"int main() {{ std::cout << {entry['function']}({call_args}) << '\\n'; return 0; }}")
     elif lang == "go":
         lines.extend(["package main", "", 'import "fmt"'])
         for fn in doc["functions"]:

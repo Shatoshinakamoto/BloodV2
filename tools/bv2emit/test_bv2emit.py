@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Differential roundtrip tests: BV2-IR v1 + `.bv2` parser -> 7 live hosted + 2 freestanding OS compilers."""
+"""Differential roundtrip tests: BV2-IR v1 + `.bv2` parser -> 8 live hosted + 2 freestanding OS compilers."""
 from __future__ import annotations
 
 import json
@@ -68,7 +68,48 @@ class Bv2EmitDifferentialTest(unittest.TestCase):
                 )
                 self.assertTrue(rmeta.exists())
 
-    def test_all_seven_hosted_targets_match_expected_output(self) -> None:
+    def test_cpp_keyword_escaping_and_requires_guard(self) -> None:
+        kw_doc = {
+            "schema": "bloodv2.ir.v1",
+            "module": "cpp_kw_guard",
+            "functions": [
+                {
+                    "name": "mix_val",
+                    "needs": [],
+                    "fails": [],
+                    "params": [
+                        {"name": "class", "type": "i64"},
+                        {"name": "concept", "type": "i64"},
+                    ],
+                    "return_type": "i64",
+                    "requires": [
+                        {"op": ">=", "left": {"kind": "var", "name": "concept"}, "right": {"kind": "int", "value": 0}},
+                    ],
+                    "body": {
+                        "kind": "add",
+                        "left": {"kind": "var", "name": "class"},
+                        "right": {"kind": "var", "name": "concept"},
+                    },
+                }
+            ],
+            "entry": {"function": "mix_val", "args": [40, 2]},
+        }
+        cpp_src = emit(kw_doc, "cpp")
+        self.assertIn("std::int64_t bv2_class, std::int64_t bv2_concept", cpp_src)
+        self.assertIn('throw std::invalid_argument("requires violated");', cpp_src)
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        if cxx:
+            with tempfile.TemporaryDirectory() as td:
+                d = Path(td)
+                cpp_f = d / "kw.cpp"
+                cpp_bin = d / "kw_out.exe"
+                cpp_f.write_text(cpp_src, encoding="utf-8")
+                subprocess.check_call(
+                    [cxx, "-std=c++20", "-Wall", "-Wextra", "-Wpedantic", "-Werror", str(cpp_f), "-o", str(cpp_bin)]
+                )
+                self.assertEqual(subprocess.check_output([str(cpp_bin)], text=True).strip(), "42")
+
+    def test_all_eight_hosted_targets_match_expected_output(self) -> None:
         expected = "142"
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
@@ -98,7 +139,18 @@ class Bv2EmitDifferentialTest(unittest.TestCase):
                 subprocess.check_call([cc, "-std=c17", "-Wall", "-Wextra", str(c_f), "-o", str(c_bin)])
                 self.assertEqual(subprocess.check_output([str(c_bin)], text=True).strip(), expected)
 
-            # 5. Rust
+            # 5. C++20 (clang++ or g++)
+            cxx = shutil.which("clang++") or shutil.which("g++")
+            if cxx:
+                cpp_f = d / "main.cpp"
+                cpp_bin = d / "cpp_out.exe"
+                cpp_f.write_text(emit(self.doc, "cpp"), encoding="utf-8")
+                subprocess.check_call(
+                    [cxx, "-std=c++20", "-Wall", "-Wextra", "-Wpedantic", "-Werror", str(cpp_f), "-o", str(cpp_bin)]
+                )
+                self.assertEqual(subprocess.check_output([str(cpp_bin)], text=True).strip(), expected)
+
+            # 6. Rust
             if shutil.which("rustc"):
                 rs_f = d / "main.rs"
                 rs_bin = d / "rs_out.exe"
@@ -106,7 +158,7 @@ class Bv2EmitDifferentialTest(unittest.TestCase):
                 subprocess.check_call(["rustc", "-O", str(rs_f), "-o", str(rs_bin)])
                 self.assertEqual(subprocess.check_output([str(rs_bin)], text=True).strip(), expected)
 
-            # 6. Java (javac + java)
+            # 7. Java (javac + java)
             if shutil.which("javac") and shutil.which("java"):
                 java_f = d / "MathGuard.java"
                 java_f.write_text(emit(self.doc, "java"), encoding="utf-8")
@@ -116,7 +168,7 @@ class Bv2EmitDifferentialTest(unittest.TestCase):
                     expected,
                 )
 
-            # 7. C# (.NET 10+ file-based run)
+            # 8. C# (.NET 10+ file-based run)
             if shutil.which("dotnet"):
                 ver = subprocess.check_output(["dotnet", "--version"], text=True).strip()
                 major = int(ver.split(".")[0]) if ver[:1].isdigit() else 0
