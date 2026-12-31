@@ -1,0 +1,49 @@
+{
+  "schema": "bloodv2.editions.v1",
+  "targets": [
+    {
+      "lang": "c",
+      "compiler": "clang",
+      "editions": [
+        { "id": "c99", "flags": ["-std=c99", "-Wall", "-Wextra", "-Wpedantic"] },
+        { "id": "c11", "flags": ["-std=c11", "-Wall", "-Wextra", "-Wpedantic"] },
+        { "id": "c17", "flags": ["-std=c17", "-Wall", "-Wextra", "-Wpedantic"] },
+        { "id": "c23", "flags": ["-std=c23", "-Wall", "-Wextra", "-Wpedantic"] }
+      ]
+    },
+    {
+      "lang": "c_freestanding",
+      "compiler": "clang",
+      "editions": [
+        { "id": "c11-freestanding", "flags": ["-std=c11", "-ffreestanding", "-nostdlib", "-Wall", "-Wextra", "-c"] },
+        { "id": "c17-freestanding", "flags": ["-std=c17", "-ffreestanding", "-nostdlib", "-Wall", "-Wextra", "-c"] },
+        { "id": "c23-freestanding", "flags": ["-std=c23", "-ffreestanding", "-nostdlib", "-Wall", "-Wextra", "-c"] }
+      ]
+    },
+    {
+      "lang": "rust",
+      "compiler": "rustc",
+      "editions": [
+        { "id": "rust-2021", "flags": ["--edition=2021", "-D", "warnings"] },
+        { "id": "rust-2024", "flags": ["--edition=2024", "-D", "warnings"] }
+      ]
+    },
+    {
+      "lang": "rust_nostd",
+      "compiler": "rustc",
+      "editions": [
+        { "id": "rust-2021-nostd", "flags": ["--edition=2021", "--crate-type=lib", "--emit=metadata", "-D", "warnings"] },
+        { "id": "rust-2024-nostd", "flags": ["--edition=2024", "--crate-type=lib", "--emit=metadata", "-D", "warnings"] }
+      ]
+    },
+    {
+      "lang": "java",
+      "compiler": "javac",
+      "editions": [
+        { "id": "java-17", "flags": ["--release", "17", "-Xlint:all", "-Werror"] },
+        { "id": "java-21", "flags": ["--release", "21", "-Xlint:all", "-Werror"] },
+        { "id": "java-25", "flags": ["--release", "25", "-Xlint:all", "-Werror"] }
+      ]
+    }
+  ]
+}
