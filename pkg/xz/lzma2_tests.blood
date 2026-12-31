@@ -117,6 +117,25 @@ priv const RAW2_BIGREP: [u8; 498] =
 
 priv const LT_UNIT: [u8] = b"The quick brown fox jumps over the lazy dog. 0123456789 alpha beta gamma.\n"
 
+priv const LT_NORM_LIT_MATCH_PAYLOAD: [u8; 24] =
+    b"\x00\x31\x9d\xca\xd5\x40\x72\xba\x46\xb3\x0a\x68\xe0\x57\x00\xc0\xa1\x04\xe0\xfb\xaf\xbc\x00\x00"
+priv const LT_NORM_REP_PAYLOAD: [u8; 75] =
+    b"\x00\x36\x1d\x48\x68\xe3\x9f\x74\x69\x6a\x0e\xf6\x12\xb6\x20\xbd\x8b\x75\x7d\x37\xdf\xe4\x28\xa7\x63\x0b\x78\x89\xac\x2c\x2b\xb1\x9b\xc3\x53\x7d\x45\x59\xe0\xd5\x69\x52\x0f\x6c\x50\x5d\xed\xe6\xe5\xee\x3a\xc3\x17\xc8\xeb\x19\x54\x35\x55\xf2\xd8\xc8\xcb\xc4\x9a\x31\x16\xd1\xa2\x5a\x8e\x0e\x61\x00\x00"
+priv const LT_NORM_SEED16: [u8; 16] =
+    b"cwtgktjkzqlvbeyq"
+priv const LT_NORM_SEED72: [u8; 72] =
+    b"lubrhipcyamewmmxmydaupjxaanmyvjqzeexjbpvoegkwxubdldokmqrgurgxzwvhgbochwv"
+
+priv fn lt_seed_repeat(seed: [u8], times: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(seed.len() * times)
+    let i: u64 = 0u64
+    while i < times {
+        out.push_bytes(seed)
+        i += 1u64
+    }
+    out
+}
+
 priv fn lt_repeat(n: u64) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity_u8(n)
     while out.len() < n {
@@ -765,4 +784,71 @@ test "LZMA2 partial decode handles short prefixes, bad first bytes, and span iso
         }
         si += 1u64
     }
+}
+
+test "LZMA2 partial decode keeps symbols completing at normalization EOF" {
+    let lit_match_want: Vec<u8> = lt_seed_repeat(LT_NORM_SEED16, 4u64)
+    let rep_want: Vec<u8> = lt_seed_repeat(LT_NORM_SEED72, 11u64)
+    assert lit_match_want.len() == 64u64 && rep_want.len() == 792u64
+
+    // Five payload bytes complete the first literal while its final range step needs the next
+    // byte; four payload bytes are one byte earlier and must not emit the incomplete symbol.
+    let st_lit: LzmaDecoderState = lt_partial_tiny40_state()?
+    let out_lit: Vec<u8> = Vec.new<u8>()
+    let p_lit: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+        mut st_lit, LT_NORM_LIT_MATCH_PAYLOAD[0u64..5u64], 0u64, 5u64, 64u64, .None, mut out_lit)
+    assert p_lit.result.written == 1u64 && p_lit.consumed == 5u64
+    assert !p_lit.result.corrupt && !p_lit.result.exact
+    assert std.bytes.eq(out_lit.view_of(), lit_match_want.view_of()[0u64..1u64])
+    let st_lit_prev: LzmaDecoderState = lt_partial_tiny40_state()?
+    let out_lit_prev: Vec<u8> = Vec.new<u8>()
+    let p_lit_prev: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+        mut st_lit_prev, LT_NORM_LIT_MATCH_PAYLOAD[0u64..4u64], 0u64, 4u64, 64u64, .None, mut out_lit_prev)
+    assert p_lit_prev.result.written == 0u64 && p_lit_prev.consumed == 4u64
+    assert !p_lit_prev.result.corrupt && !p_lit_prev.result.exact && out_lit_prev.len() == 0u64
+
+    // Twenty-three payload bytes complete the 48-byte match whose final bit lands on the range
+    // normalization boundary; twenty-two bytes stop after the sixteen literals before the match.
+    let st_match: LzmaDecoderState = lt_partial_tiny40_state()?
+    let out_match: Vec<u8> = Vec.new<u8>()
+    let p_match: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+        mut st_match, LT_NORM_LIT_MATCH_PAYLOAD[0u64..23u64], 0u64, 23u64, 64u64, .None, mut out_match)
+    assert p_match.result.written == 64u64 && p_match.consumed == 23u64
+    assert !p_match.result.corrupt && !p_match.result.exact
+    assert std.bytes.eq(out_match.view_of(), lit_match_want.view_of())
+    let st_match_prev: LzmaDecoderState = lt_partial_tiny40_state()?
+    let out_match_prev: Vec<u8> = Vec.new<u8>()
+    let p_match_prev: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+        mut st_match_prev, LT_NORM_LIT_MATCH_PAYLOAD[0u64..22u64], 0u64, 22u64, 64u64, .None, mut out_match_prev)
+    assert p_match_prev.result.written == 16u64 && p_match_prev.consumed == 22u64
+    assert !p_match_prev.result.corrupt && !p_match_prev.result.exact
+    assert std.bytes.eq(out_match_prev.view_of(), lit_match_want.view_of()[0u64..16u64])
+
+    // Seventy-four payload bytes complete the final 174-byte rep match; seventy-three bytes stop
+    // at 618 output bytes before that rep symbol.
+    let st_rep: LzmaDecoderState = lt_partial_tiny40_state()?
+    let out_rep: Vec<u8> = Vec.new<u8>()
+    let p_rep: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+        mut st_rep, LT_NORM_REP_PAYLOAD[0u64..74u64], 0u64, 74u64, 792u64, .None, mut out_rep)
+    assert p_rep.result.written == 792u64 && p_rep.consumed == 74u64
+    assert !p_rep.result.corrupt && !p_rep.result.exact
+    assert std.bytes.eq(out_rep.view_of(), rep_want.view_of())
+    let st_rep_prev: LzmaDecoderState = lt_partial_tiny40_state()?
+    let out_rep_prev: Vec<u8> = Vec.new<u8>()
+    let p_rep_prev: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+        mut st_rep_prev, LT_NORM_REP_PAYLOAD[0u64..73u64], 0u64, 73u64, 792u64, .None, mut out_rep_prev)
+    assert p_rep_prev.result.written == 618u64 && p_rep_prev.consumed == 73u64
+    assert !p_rep_prev.result.corrupt && !p_rep_prev.result.exact
+    assert std.bytes.eq(out_rep_prev.view_of(), rep_want.view_of()[0u64..618u64])
+
+    // An explicit lookahead byte supplies the missing normalization byte for the rep boundary.
+    let st_la: LzmaDecoderState = lt_partial_tiny40_state()?
+    let out_la: Vec<u8> = Vec.new<u8>()
+    let last_byte: u8 = LT_NORM_REP_PAYLOAD[73u64]
+    let p_la: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+        mut st_la, LT_NORM_REP_PAYLOAD[0u64..73u64], 0u64, 73u64, 792u64,
+        .Some { value: last_byte }, mut out_la)
+    assert p_la.result.written == 792u64 && p_la.consumed == 74u64
+    assert !p_la.result.corrupt && !p_la.result.exact
+    assert std.bytes.eq(out_la.view_of(), rep_want.view_of())
 }

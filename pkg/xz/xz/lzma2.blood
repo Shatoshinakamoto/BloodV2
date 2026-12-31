@@ -315,10 +315,18 @@ priv fn rc_normalize(src: [u8], mut rc: RangeDec) {
     rc.at += 1u64
 }
 
+/// Decodes one probability bit. Post-bit normalization is eager when a byte is available; at
+/// exhausted input it is deferred so a bit that finishes a symbol stays valid, while the next
+/// bit or finalization resolves the missing normalization as overrun.
 @inline
 @overflow(wrap)
 priv fn rc_bit(src: [u8], mut rc: RangeDec, mut probs: Lzma2, idx: u64) -> u64 {
     if rc.overrun || rc.corrupt { return 0u64 }
+    if rc.range < RANGE_TOP {
+        rc.overrun = true
+        rc.code = 0u32
+        return 0u64
+    }
     let prob: u32 = probs.probs[idx].to_u32()
     let bound: u32 = (rc.range >> 11u32) * prob
     let bit: u64 = 0u64
@@ -332,7 +340,9 @@ priv fn rc_bit(src: [u8], mut rc: RangeDec, mut probs: Lzma2, idx: u64) -> u64 {
         probs.probs[idx] = (prob - (prob >> PROB_MOVE_BITS)).to_u16()
         bit = 1u64
     }
-    if rc.range < RANGE_TOP { rc_normalize(src, mut rc) }
+    if rc.range < RANGE_TOP && (rc.at < rc.end || (rc.at == rc.end && rc.lookahead is .Some(_))) {
+        rc_normalize(src, mut rc)
+    }
     bit
 }
 
@@ -340,6 +350,11 @@ priv fn rc_bit(src: [u8], mut rc: RangeDec, mut probs: Lzma2, idx: u64) -> u64 {
 @overflow(wrap)
 priv fn rc_direct_bits(src: [u8], mut rc: RangeDec, n: u64) -> u64 {
     if rc.overrun || rc.corrupt { return 0u64 }
+    if rc.range < RANGE_TOP {
+        rc.overrun = true
+        rc.code = 0u32
+        return 0u64
+    }
     let range: u32 = rc.range
     let code: u32 = rc.code
     let at: u64 = rc.at
@@ -931,6 +946,9 @@ priv fn lzma_decode_chunk_partial_inner(
             }
         }
     }
+    if !rc.overrun && !rc.corrupt && rc.range < RANGE_TOP {
+        rc_normalize(data, mut rc)
+    }
     work.truncate(pos)
     if lzma_partial_range_corrupt(rc) { corrupt = true }
     let exact: bool = !corrupt && !stopped && !rc.overrun && !rc.corrupt &&
@@ -1036,6 +1054,9 @@ priv fn lzma_decode_chunk(
             if rc.overrun || rc.corrupt { break }
         }
     }
+    if !rc.overrun && !rc.corrupt && rc.range < RANGE_TOP {
+        rc_normalize(data, mut rc)
+    }
     if rc.overrun || rc.corrupt { fail Error.Corrupt }
     if rc.at != data.len { fail Error.Corrupt }
     if rc.code != 0u32 { fail Error.Corrupt }
@@ -1054,6 +1075,16 @@ priv const LZMA_EOS_DIST: u64 = 0xffff_ffffu64
 priv fn rc_require_ok(rc: RangeDec) -> () fails { Error } {
     if rc.corrupt { fail Error.Corrupt }
     if rc.overrun { fail Error.Truncated }
+}
+
+/// Raw LZMA1 callers preserve eager post-bit normalization before classifying failures, so
+/// exhausted input still reports Truncated rather than observing a pending step.
+@overflow(wrap)
+priv fn lzma1_require_ok(src: [u8], mut rc: RangeDec) -> () fails { Error } {
+    if !rc.overrun && !rc.corrupt && rc.range < RANGE_TOP {
+        rc_normalize(src, mut rc)
+    }
+    rc_require_ok(rc)?
 }
 
 @overflow(wrap)
@@ -1085,16 +1116,16 @@ priv fn lzma1_expect_eos(
     let pos_state: u64 = produced & ((1u64 << st.pb) - 1u64)
     let state: u64 = st.state
     let is_match: u64 = rc_bit(src, mut rc, mut probs, OFF_IS_MATCH + state * 16u64 + pos_state)
-    rc_require_ok(rc)?
+    lzma1_require_ok(src, mut rc)?
     if is_match == 0u64 { fail Error.SizeMismatch }
     let is_rep: u64 = rc_bit(src, mut rc, mut probs, OFF_IS_REP + state)
-    rc_require_ok(rc)?
+    lzma1_require_ok(src, mut rc)?
     if is_rep != 0u64 { fail Error.SizeMismatch }
     st.state = STATE_MATCH_NEXT[state & 15u64]
     let len: u64 = lzma2_decode_len(src, mut rc, mut probs, OFF_LEN, pos_state)
-    rc_require_ok(rc)?
+    lzma1_require_ok(src, mut rc)?
     let dist: u64 = lzma_decode_distance(src, mut rc, mut probs, len)
-    rc_require_ok(rc)?
+    lzma1_require_ok(src, mut rc)?
     if dist != LZMA_EOS_DIST { fail Error.SizeMismatch }
 }
 
@@ -1170,27 +1201,27 @@ priv fn lzma1_decode_stream(
         let pos_state: u64 = produced & ((1u64 << st.pb) - 1u64)
         let state: u64 = st.state
         let is_match: u64 = rc_bit(data, mut rc, mut probs, OFF_IS_MATCH + state * 16u64 + pos_state)
-        rc_require_ok(rc)?
+        lzma1_require_ok(data, mut rc)?
         if is_match == 0u64 {
             if pos >= hard_cap { fail Error.OutputTooLarge }
             let byte: u8 = lzma_decode_literal(
                 data, mut rc, mut probs, dst, pos, produced, produced, state,
                 st.lc, st.lp, st.rep0, st.dict_size)?
-            rc_require_ok(rc)?
+            lzma1_require_ok(data, mut rc)?
             st.state = STATE_LIT_NEXT[state & 15u64]
             dst[pos] = byte
             pos += 1u64
         } else {
             let is_rep: u64 = rc_bit(data, mut rc, mut probs, OFF_IS_REP + state)
-            rc_require_ok(rc)?
+            lzma1_require_ok(data, mut rc)?
             let len: u64 = 0u64
             let dist: u64 = 0u64
             if is_rep == 0u64 {
                 st.state = STATE_MATCH_NEXT[state & 15u64]
                 len = lzma2_decode_len(data, mut rc, mut probs, OFF_LEN, pos_state)
-                rc_require_ok(rc)?
+                lzma1_require_ok(data, mut rc)?
                 dist = lzma_decode_distance(data, mut rc, mut probs, len)
-                rc_require_ok(rc)?
+                lzma1_require_ok(data, mut rc)?
                 if dist == LZMA_EOS_DIST {
                     if known { fail Error.SizeMismatch }
                     rc_require_finished(data, mut rc)?
@@ -1205,7 +1236,7 @@ priv fn lzma1_decode_stream(
                 let rep: LzmaRep = lzma_decode_rep(
                     data, mut rc, mut probs, state, pos_state,
                     mut st.rep0, mut st.rep1, mut st.rep2, mut st.rep3)
-                rc_require_ok(rc)?
+                lzma1_require_ok(data, mut rc)?
                 st.state = rep.state
                 len = rep.len
                 dist = rep.dist
@@ -1219,7 +1250,7 @@ priv fn lzma1_decode_stream(
             lzma_copy_match(mut dst, pos, dist, len)
             pos += len
         }
-        rc_require_ok(rc)?
+        lzma1_require_ok(data, mut rc)?
     }
     DecodeResult { consumed: data_start + rc.at, written: pos - base }
 }

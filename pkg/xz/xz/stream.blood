@@ -263,8 +263,9 @@ pub fn StreamDecoder.unsupported_warnings(d: StreamDecoder) -> UnsupportedWarnin
 /// committed framing. Partial/sink corrupt-prefix fallback and EOF partial-chunk finish commit
 /// compressed bytes actually advanced by the range coder: a valid 1..4-byte payload prefix
 /// counts its available bytes, a nonzero first range byte counts none, and a lookahead byte is
-/// counted only when range normalization consumes it. Stored-chunk csz-overrun recovery stops
-/// at the declared block compressed-size boundary so bytes after it are never consumed.
+/// counted only when range normalization consumes it. Stored-chunk overrun recovery consumes
+/// at most the declared block compressed-size boundary and the declared uncompressed-size
+/// prefix, so bytes after a completed prefix are not consumed.
 pub fn StreamDecoder.consumed(d: StreamDecoder) -> u64 {
     d.consumed
 }
@@ -629,12 +630,31 @@ priv fn stream_corrupt_chunk_fallback(
     d.lz_mode = .Control
 }
 
+/// Whether a completed stored overrun prefix was bounded by declared uncompressed size
+/// rather than the declared block compressed-size boundary.
+priv fn stream_stored_overrun_usz(d: StreamDecoder) -> bool {
+    d.has_usz && d.block_decoded >= d.declared_usz &&
+        (!d.has_csz || d.block_csz < d.declared_csz)
+}
+
 priv fn stream_handle_block_data(
     mut d: StreamDecoder, input: [u8], mut at: u64, partial_output: bool,
     on_event: StreamDecoder.SinkEvent -> bool from { on_event },
 ) -> u64 fails { Error } {
     while at < input.len && d.mode is .BlockData {
         if d.lz_mode is .StoredData {
+            if d.lz_remaining == 0u64 {
+                // A stored overrun prefix is complete: an extra payload byte confirms the
+                // overrun, while an exact input boundary waits for more input or finish.
+                if at < input.len() {
+                    let usz_overrun: bool = stream_stored_overrun_usz(d)
+                    d.lz_stored_overrun = false
+                    d.lz_mode = .Control
+                    if usz_overrun { fail Error.SizeMismatch }
+                    fail Error.Corrupt
+                }
+                return at
+            }
             let take: u64 = std.num.min<u64>(d.lz_remaining, input.len - at)
             let part: [u8] = input[at..at + take]
             let stored_dict: u64 = lzma_state_dict_size(d.lz)
@@ -655,15 +675,25 @@ priv fn stream_handle_block_data(
             d.consumed += take
             d.lz_remaining -= take
             let overrun_end: bool = d.lz_stored_overrun && d.lz_remaining == 0u64
-            let overrun_usz: bool = overrun_end && d.block_csz < d.declared_csz
-            if d.lz_remaining == 0u64 {
+            let overrun_usz: bool = overrun_end && stream_stored_overrun_usz(d)
+            let wait_overrun: bool = overrun_end && overrun_usz && at >= input.len()
+            if d.lz_remaining == 0u64 && !wait_overrun {
                 d.lz_stored_overrun = false
                 d.lz_mode = .Control
             }
             stream_feed_filtered(mut d, part, on_event)
-            if d.emit_rejected { return at }
+            if d.emit_rejected {
+                if wait_overrun {
+                    d.lz_stored_overrun = false
+                    d.lz_mode = .Control
+                }
+                return at
+            }
             if overrun_end {
-                if overrun_usz { fail Error.SizeMismatch }
+                if overrun_usz {
+                    if at < input.len() { fail Error.SizeMismatch }
+                    return at
+                }
                 fail Error.Corrupt
             }
             continue
@@ -870,8 +900,18 @@ priv fn stream_handle_block_data(
                     d.lz_remaining = take
                     d.lz_stored_overrun = true
                     d.lz_mode = .StoredData
+                } else if d.has_usz && size > d.declared_usz - d.block_decoded {
+                    // Strict routes reject immediately; partial/sink routes deliver the declared
+                    // prefix through filters and report SizeMismatch at the usz boundary.
+                    if !partial_output { fail Error.SizeMismatch }
+                    let usz_rem: u64 = d.declared_usz - d.block_decoded
+                    if usz_rem > d.options.max_out - d.total_decoded { fail Error.OutputTooLarge }
+                    d.block_decoded += usz_rem
+                    d.total_decoded += usz_rem
+                    d.lz_remaining = usz_rem
+                    d.lz_stored_overrun = true
+                    d.lz_mode = .StoredData
                 } else {
-                    if d.has_usz && size > d.declared_usz - d.block_decoded { fail Error.SizeMismatch }
                     if size > d.options.max_out - d.total_decoded { fail Error.OutputTooLarge }
                     d.block_decoded += size
                     d.total_decoded += size
@@ -1202,7 +1242,8 @@ priv fn stream_feed_partial_core(
 /// Strict trailing-data policy: after a complete stream and valid padding, a non-magic or
 /// mismatching magic byte fails immediately as TrailingData, including across fragments.
 /// A malformed complete compressed chunk or a stored LZMA2 chunk exceeding remaining declared
-/// block csz fails immediately (Corrupt/SizeMismatch) and restores out to its entry length.
+/// block csz or usz fails immediately (Corrupt/SizeMismatch) and restores out to its entry
+/// length.
 pub fn StreamDecoder.feed(mut d: StreamDecoder, input: [u8], mut out: Vec<u8>) -> u64 fails { Error } {
     let out_start: u64 = out.len()
     errdefer out.truncate(out_start)
@@ -1236,10 +1277,11 @@ pub fn StreamDecoder.feed(mut d: StreamDecoder, input: [u8], mut out: Vec<u8>) -
 /// At an exact-end corrupt compressed chunk, the fast attempt is rolled back and fallback waits
 /// (without allocating or peeking) until the next nonempty feed supplies a real lookahead byte
 /// or finish_partial/finish_sink resolves EOF. Empty feeds do not resolve the wait. A stored
-/// LZMA2 chunk declaring more bytes than remaining declared block csz recovers only bytes inside
-/// that csz (never reading past it), capped by remaining declared block usz (SizeMismatch) and
-/// max_out (OutputTooLarge), and fails Corrupt at the csz boundary; EOF before the boundary keeps
-/// the available stored prefix and finish_partial reports Truncated.
+/// LZMA2 chunk declaring more bytes than remaining declared block csz or usz recovers only the
+/// valid prefix: bytes inside declared csz (never reading past it), capped by remaining declared
+/// usz and max_out (OutputTooLarge), and fails Corrupt at the csz boundary or SizeMismatch at
+/// the usz prefix once an extra stored byte is available; EOF before the boundary or prefix
+/// keeps the available stored bytes and finish_partial reports Truncated.
 pub fn StreamDecoder.feed_partial(mut d: StreamDecoder, input: [u8], mut out: Vec<u8>) -> u64 fails { Error } {
     match stream_feed_partial_core(mut d, input, |event: StreamDecoder.SinkEvent| -> bool {
         match event {
@@ -1333,9 +1375,10 @@ pub fn StreamDecoder.feed_sink_events<E: std.Storable>(
 /// accepted counts include decoded bytes delivered before a Corrupt failure in the same call,
 /// while terminal calls accept 0 without calling the sink. Corrupt-chunk fallback at an
 /// exact-end payload similarly waits only on partial/sink routes until the next nonempty feed or
-/// EOF; an empty feed is a no-op and does not call the sink. Stored-chunk csz overrun follows the
-/// same partial/sink recovery bounds as feed_partial, with sink rejection taking precedence over
-/// the boundary Corrupt. Warning events are ignored by this convenience wrapper; use
+/// EOF; an empty feed is a no-op and does not call the sink. Stored-chunk csz and usz overrun
+/// follow the same partial/sink recovery bounds as feed_partial, with sink rejection taking
+/// precedence over the boundary Corrupt/SizeMismatch. Warning events are ignored by this
+/// convenience wrapper; use
 /// feed_sink_events to observe them synchronously, including the warning counter increment even
 /// when a Warning callback rejects. finish_sink never parses stream headers and cannot deliver
 /// Warning events.
@@ -1488,9 +1531,11 @@ priv fn stream_finish_partial_core(
 
 /// Partial-output finish: on EOF truncation inside a compressed LZMA2 chunk, or a deferred
 /// exact-end corrupt fallback, decodes every complete symbol available from the buffered partial
-/// payload (bounded by max_out and declared block size) into out before failing, without reading
-/// past the supplied input. Stored-chunk csz-overrun prefixes are delivered during feed; EOF
-/// before the declared csz boundary keeps that prefix and fails Truncated without tail release.
+/// payload (bounded by max_out and declared block size) into out before failing, including a
+/// symbol whose final bit finishes at the input boundary before the next range-normalization
+/// byte, without reading past the supplied input. Stored-chunk csz/usz overrun prefixes are
+/// delivered during feed; EOF before the declared boundary keeps that prefix and fails
+/// Truncated without tail release.
 /// Proven corruption/SizeMismatch errors release pending reverse-filter tails; clean
 /// truncation keeps them withheld. On success returns Summary and appends nothing (filter
 /// tails flush at each block end marker); output appended
@@ -1523,7 +1568,8 @@ pub fn StreamDecoder.finish_partial(move d: StreamDecoder, mut out: Vec<u8>) -> 
 /// On success returns Summary; finish_sink never parses stream headers and cannot deliver
 /// Warning events because warnings are only produced during feed/feed_partial header parsing.
 /// Consumes the decoder like finish; a successful finish_sink delivers no output slices because
-/// block tails flush at each block end marker.
+/// block tails flush at each block end marker. Stored-chunk csz/usz overrun EOF truncation keeps
+/// the available prefix and fails Truncated without tail release.
 pub fn StreamDecoder.finish_sink<E: std.Storable>(
     move d: StreamDecoder,
     sink: [u8] -> Result<(), E>,
