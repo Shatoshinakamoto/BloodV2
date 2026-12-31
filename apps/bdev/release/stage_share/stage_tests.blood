@@ -93,27 +93,42 @@ priv fn stage_share_stage_test_set_mode(path: str, mode: u32)
     std.sys.set_file_mode(fd, mode)?
 }
 
+priv fn stage_share_stage_test_map_alias_in(
+    flavor: std.path.PathFlavor,
+    alias: str,
+    target: str,
+    path: std.path.OsPath,
+) -> std.path.OsPath {
+    let raw: [u8] = path.view_of()
+    let copy: Vec<u8> = Vec.with_capacity(raw.len())
+    copy.push_bytes(raw)
+    let .Ok(text) = (try std.text.from_utf8(copy)) else { return path.clone() }
+    let alias_norm: str = std.path.normalize_in(flavor, alias)
+    let path_norm: str = std.path.normalize_in(flavor, text)
+    if path_norm == alias_norm {
+        return std.path.OsPath.from_str(target)
+    }
+    let alias_bytes: [u8] = alias_norm
+    let norm_bytes: [u8] = path_norm
+    if norm_bytes.len() > alias_bytes.len()
+        && std.bytes.starts_with(norm_bytes, alias_bytes)
+        && std.path.is_sep_in(flavor, norm_bytes[alias_bytes.len()])
+    {
+        let target_bytes: [u8] = target
+        let out: Vec<u8> = Vec.with_capacity(target_bytes.len() + (norm_bytes.len() - alias_bytes.len()))
+        out.push_bytes(target_bytes)
+        out.push_bytes(norm_bytes[alias_bytes.len()..norm_bytes.len()])
+        return std.path.OsPath.from_bytes(out.view_of())
+    }
+    path.clone()
+}
+
 priv fn stage_share_stage_test_map_alias(
     alias: str,
     target: str,
     path: std.path.OsPath,
 ) -> std.path.OsPath {
-    let alias_bytes: [u8] = alias
-    let raw: [u8] = path.view_of()
-    if path.eq_bytes(alias_bytes) {
-        return std.path.OsPath.from_str(target)
-    }
-    if raw.len() > alias_bytes.len()
-        && std.bytes.starts_with(raw, alias_bytes)
-        && raw[alias_bytes.len()] == '/'
-    {
-        let target_bytes: [u8] = target
-        let out: Vec<u8> = Vec.with_capacity(target_bytes.len() + (raw.len() - alias_bytes.len()))
-        out.push_bytes(target_bytes)
-        out.push_bytes(raw[alias_bytes.len()..raw.len()])
-        return std.path.OsPath.from_bytes(out.view_of())
-    }
-    path.clone()
+    stage_share_stage_test_map_alias_in(std.path.host_flavor(), alias, target, path)
 }
 
 /// Maps an alias path (and descendants under `alias/`) onto `target` to model case-folding leaves
@@ -451,6 +466,20 @@ test "stage-compiler-share --stage path comparison and collision guards" {
         }
         assert rc_exa == 1u8 && err_exa.contains("overlapping")
         assert !stage_share_test_exists(excl_path)
+
+        // Alias mapper matches Windows-normalized backslash probes while keeping POSIX backslashes literal.
+        let win_alias: str = "C:\\Temp/releases-alias"
+        let win_target: str = "C:\\Temp/repo/releases"
+        assert stage_share_stage_test_map_alias_in(
+            .Windows, win_alias, win_target, std.path.OsPath.from_str("C:\\Temp\\releases-alias"),
+        ).eq_bytes(win_target)
+        assert stage_share_stage_test_map_alias_in(
+            .Windows, win_alias, win_target,
+            std.path.OsPath.from_str("C:\\Temp\\releases-alias\\pending\\v1.2.3.upgrade.md"),
+        ).eq_bytes("C:\\Temp/repo/releases\\pending\\v1.2.3.upgrade.md")
+        assert stage_share_stage_test_map_alias_in(
+            .Posix, "/tmp/a", "/tmp/b", std.path.OsPath.from_str("/tmp/a\\c"),
+        ).eq_bytes("/tmp/a\\c")
     }
 }
 
