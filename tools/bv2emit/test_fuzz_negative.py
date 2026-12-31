@@ -24,8 +24,8 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from bv2emit import LANGS, TARGET_KEYWORDS, emit, validate_ir
-from bv2parse import ParseError, parse_bv2
+from bv2emit import IDENT_RE as EMIT_IDENT_RE, LANGS, TARGET_KEYWORDS, emit, validate_ir
+from bv2parse import IDENT_RE as PARSE_IDENT_RE, ParseError, parse_bv2
 
 SEED = 20261231
 SAMPLE_JSON = Path(__file__).resolve().parents[2] / "examples" / "bv2" / "math_guard.bv2.json"
@@ -557,6 +557,48 @@ class Bv2FuzzNegativeTest(unittest.TestCase):
                     msg=f"non-deterministic emit for fuzz_ok_{i}/{lang}",
                 )
                 self.assertNotIn("\x00", out_a)
+
+
+    def test_trailing_newline_rejected_cwe93(self) -> None:
+        for bad in ("abc\n", "abc\r", "abc\r\n", "ok_mod\n"):
+            self.assertIsNone(EMIT_IDENT_RE.match(bad), msg=f"bv2emit IDENT_RE.match accepted {bad!r}")
+            self.assertIsNone(EMIT_IDENT_RE.fullmatch(bad), msg=f"bv2emit IDENT_RE.fullmatch accepted {bad!r}")
+            self.assertIsNone(PARSE_IDENT_RE.match(bad), msg=f"bv2parse IDENT_RE.match accepted {bad!r}")
+            self.assertIsNone(PARSE_IDENT_RE.fullmatch(bad), msg=f"bv2parse IDENT_RE.fullmatch accepted {bad!r}")
+
+            d = _base_doc()
+            d["module"] = bad
+            self._assert_validate_rejects(d, f"module={bad!r}")
+
+            d = _base_doc()
+            d["functions"][0]["name"] = bad
+            d["entry"]["function"] = bad
+            self._assert_validate_rejects(d, f"fn={bad!r}")
+
+            d = _base_doc()
+            d["functions"][0]["params"][0]["name"] = bad
+            self._assert_validate_rejects(d, f"param={bad!r}")
+
+            d = _make_kernel_doc()
+            d["os_meta"]["mmio_regions"][0]["name"] = bad
+            self._assert_validate_rejects(d, f"mmio={bad!r}")
+
+    def test_malformed_non_dict_entries_raise_value_error(self) -> None:
+        d = _base_doc()
+        d["functions"] = ["not_a_dict"]
+        self._assert_validate_rejects(d, "functions_not_a_dict")
+
+        d = _base_doc()
+        d["functions"][0]["params"] = ["not_a_dict"]
+        self._assert_validate_rejects(d, "params_not_a_dict")
+
+        d = _base_doc()
+        d["functions"][0]["requires"] = ["not_a_dict"]
+        self._assert_validate_rejects(d, "requires_not_a_dict")
+
+        d = _base_doc()
+        d["functions"][0]["requires"] = "not_a_list"
+        self._assert_validate_rejects(d, "requires_not_a_list")
 
 
 if __name__ == "__main__":

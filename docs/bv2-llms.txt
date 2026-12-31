@@ -4,7 +4,7 @@ Schema: `"bloodv2.ir.v1"` (v0.2). Validated by `tools/bv2emit/bv2emit.py`; parse
 
 Top-level object:
 - `schema`: `"bloodv2.ir.v1"`
-- `module`: identifier (`^[a-z][a-z0-9_]*$`)
+- `module`: identifier (`^[a-z][a-z0-9_]*\Z`, matched with `fullmatch`; trailing `\n` rejected)
 - `profile` (optional): `"hosted"` | `"freestanding_os"`
 - `os_meta` (optional): `{ "no_std": bool, "abi": "c"|"sysv64"|"aapcs64"|"riscv64", "mmio_regions": [{ "name", "base", "size_bytes", "access": "ro"|"wo"|"rw" }] }`
 - `functions`: list of pure/bounded functions (`needs: []` required in pure v0.2 subset, `fails: [...]`, `params`, `return_type: "i64"`, `requires`, `body`)
@@ -12,7 +12,7 @@ Top-level object:
 
 CLI:
 - Parse `.bv2` -> JSON: `python tools/bv2emit/bv2parse.py examples/bv2/kernel_mmio_guard.bv2 --out out.bv2.json`
-- Emit 11 targets: `python tools/bv2emit/bv2emit.py <input.{bv2,json}> --lang python|ts|go|c|c_freestanding|rust|rust_nostd|java|csharp|zig|wgsl --out <file>`
-- Verified live on host: 7 hosted (`python`, `ts`, `go`, `c`, `rust`, `java`, `csharp`) + 2 bare-metal OS (`c_freestanding`, `rust_nostd`). Syntax-emitted: `zig`, `wgsl`.
+- Emit 12 targets: `python tools/bv2emit/bv2emit.py <input.{bv2,json}> --lang python|ts|go|c|c_freestanding|cpp|rust|rust_nostd|java|csharp|zig|wgsl --out <file>`
+- Verified live on host: 8 hosted (`python`, `ts`, `go`, `c`, `cpp` (C++20), `rust`, `java`, `csharp`) + 2 bare-metal OS (`c_freestanding`, `rust_nostd`). Syntax-emitted: `zig`, `wgsl`.
 
 Rule: Never embed raw target-language code strings inside `BV2-IR v1` expressions or dereference raw MMIO pointers in hosted targets.

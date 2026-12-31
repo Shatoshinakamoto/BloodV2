@@ -12,7 +12,7 @@ Supported subset (explicitly honest, pure arithmetic + guards + OS metadata):
 
 Security controls:
   - Fail-closed on non-empty `needs` capabilities in pure v0.2 subset.
-  - Strict identifier allow-list (^[a-z][a-z0-9_]*$) prevents injection (CWE-94/CWE-78).
+  - Strict identifier allow-list (^[a-z][a-z0-9_]*\\Z, fullmatch) prevents injection and newline smuggling (CWE-94/CWE-78/CWE-93).
   - Bounded recursion depth (32) and MMIO size_bytes (1..1 GiB).
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-IDENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+IDENT_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 TOKEN_RE = re.compile(
     r"""
     (?P<WS>\s+)
@@ -89,7 +89,7 @@ class _Parser:
 
     def expect_ident(self, label: str) -> str:
         kind, val = self.next()
-        if kind != "IDENT" or not IDENT_RE.match(val):
+        if kind != "IDENT" or not IDENT_RE.fullmatch(val):
             raise ParseError(f"invalid {label} identifier: {val!r}")
         return val
 
@@ -173,7 +173,7 @@ class _Parser:
                 raise ParseError(f"hex literal out of safe range: {val}")
             return {"kind": "int", "value": n}
         if kind == "IDENT":
-            if not IDENT_RE.match(val):
+            if not IDENT_RE.fullmatch(val):
                 raise ParseError(f"invalid variable identifier: {val!r}")
             return {"kind": "var", "name": val}
         raise ParseError(f"unexpected token in expression: {val!r}")

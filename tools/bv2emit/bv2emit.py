@@ -9,7 +9,7 @@ Additional syntax-emitted targets (verified when host compiler is installed):
   zig, wgsl
 
 Security controls:
-  - Strict identifier allow-list (^[a-z][a-z0-9_]*$) prevents code injection (CWE-94 / CWE-78).
+  - Strict identifier allow-list (^[a-z][a-z0-9_]*\\Z, fullmatch) prevents code injection and newline smuggling (CWE-94 / CWE-78 / CWE-93).
   - Pure bounded subset only; undeclared `needs` capabilities fail closed.
   - Emits Rattle-style `requires` guards into every generated target language.
   - Never dereferences raw MMIO addresses in hosted targets; emits metadata/bounds only.
@@ -22,7 +22,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-IDENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+IDENT_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 OPS = {"==", "!=", "<", "<=", ">", ">="}
 VALID_PROFILES = {"hosted", "freestanding_os"}
 VALID_ABIS = {"c", "sysv64", "aapcs64", "riscv64"}
@@ -44,7 +44,7 @@ LANGS = (
 
 
 def _check_ident(value: Any, label: str) -> str:
-    if not isinstance(value, str) or not IDENT_RE.match(value):
+    if not isinstance(value, str) or not IDENT_RE.fullmatch(value):
         raise ValueError(f"invalid {label} identifier: {value!r}")
     return value
 
@@ -113,6 +113,8 @@ def validate_ir(doc: dict[str, Any]) -> None:
         raise ValueError("functions must be a list of 1..64 items")
     seen: dict[str, int] = {}
     for fn in funcs:
+        if not isinstance(fn, dict):
+            raise ValueError("function entry must be an object")
         name = _check_ident(fn.get("name"), "function")
         if name in seen:
             raise ValueError(f"duplicate function {name!r}")
@@ -125,13 +127,20 @@ def validate_ir(doc: dict[str, Any]) -> None:
             raise ValueError("params must be a list of <= 16 items")
         pnames: set[str] = set()
         for p in params:
+            if not isinstance(p, dict):
+                raise ValueError("param entry must be an object")
             pn = _check_ident(p.get("name"), "param")
             if pn in pnames or p.get("type") != "i64":
                 raise ValueError(f"invalid param {p!r}")
             pnames.add(pn)
         if fn.get("return_type") != "i64":
             raise ValueError("return_type must be 'i64' in v0.2")
-        for req in fn.get("requires", []):
+        requires = fn.get("requires", [])
+        if not isinstance(requires, list):
+            raise ValueError("requires must be a list")
+        for req in requires:
+            if not isinstance(req, dict):
+                raise ValueError("requires entry must be an object")
             if req.get("op") not in OPS:
                 raise ValueError(f"invalid requires op: {req.get('op')!r}")
             _check_expr(req.get("left"), pnames)
