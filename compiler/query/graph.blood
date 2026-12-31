@@ -63,10 +63,10 @@ priv fn observe_read(mut ix: OrdinalInterner, product: blood_core.Product, read:
 
 /// An output read's table key: what the read names, so neither a lookup nor a hit needs the
 /// provider's task ordinal, and a worker without the interner can look it up.
-priv struct OutObs { key: blood_core.OutputKey, foreign: bool }
+priv struct OutObs { priv key: blood_core.OutputKey, priv foreign: bool }
 
 /// An input read's table key. An input observation's node has no `seen`.
-priv struct InObs { key: blood_core.InputKey, foreign: bool }
+priv struct InObs { priv key: blood_core.InputKey, priv foreign: bool }
 
 /// In-memory-only equality and word hashing for `ObsTables` keys (never written to disk
 /// or folded into any digest).
@@ -243,7 +243,7 @@ priv const OBS_BUCKET_TAG: blood_core.ContentDigest = match blood.store_v2.bucke
 /// (`.Some(OBS_BUCKET_TAG)`) buckets share a slot via `BucketIds` so equal digests never collide;
 /// local and non-canonical `.Bucket` reads stay in `ObsTables.ins`.
 @derive(Copy)
-priv struct BucketObs { digest: blood_core.ContentDigest }
+priv struct BucketObs { priv digest: blood_core.ContentDigest }
 
 impl std.Eq for BucketObs {
     @inline(always)
@@ -259,7 +259,7 @@ impl std.Hash for BucketObs {
 /// Tabled foreign ordinals for one `.Bucket` digest when `cache.library == 0`. `0` marks an
 /// unpopulated side (`high_read` is always false without a library and `observe_read` rejects `0`).
 @derive(Eq, Copy)
-priv struct BucketIds { name: u32 = 0, semantic: u32 = 0 }
+priv struct BucketIds { priv name: u32 = 0, priv semantic: u32 = 0 }
 
 /// Classifies a `.Bucket` + `.Candidates` input's `argument` against `blood.store_v2.bucket_key`:
 /// `0` = non-canonical (stays in `ObsTables.ins`), `1` = name bucket (`.None`),
@@ -276,7 +276,7 @@ priv fn obs_bucket_arg_kind(arg: Option<blood_core.ContentDigest>) -> u8 {
 /// un-certifies one. Otherwise a hit must also match `seen`: a re-settled provider is a new
 /// observation, and its miss overwrites the entry.
 @derive(Eq, Copy)
-priv struct ObsHit { seen: blood_core.Presence, id: u32 }
+priv struct ObsHit { priv seen: blood_core.Presence, priv id: u32 }
 
 /// Each read's contribution to a memo this wave has already worked out, keyed by what the read
 /// names. One interner never renumbers an assigned subject, and the first intern of an output
@@ -1534,8 +1534,8 @@ priv const READ_INDEX_SORT_AFTER_MISSES: u32 = 16u32
 /// enforces distinct `Probe`, not distinct `Phase`).
 @derive(Copy, Eq, std.Hash)
 priv struct MemoSlotKey {
-    row: u64
-    slot: u64
+    priv row: u64
+    priv slot: u64
 }
 
 @derive(Copy, Eq)
@@ -1568,11 +1568,11 @@ priv enum ScanMode {
 /// `cache.rows` memos (`pg_load_leaf` and `ensure_row` only append new rows) or change
 /// `cache.graph.runs` / `cache.graph.leaves` (no `apply_run`).
 priv struct ReaderScan {
-    mode: ScanMode = .Reuse
-    seen: Set<u64> = Set.new()
-    exhausted: Set<u32> = Set.new()
-    runs: Vec<RunLiveness> = []
-    indexes: Map<MemoSlotKey, ReadIndex> = Map.new()
+    priv mode: ScanMode = .Reuse
+    priv seen: Set<u64> = Set.new()
+    priv exhausted: Set<u32> = Set.new()
+    priv runs: Vec<RunLiveness> = []
+    priv indexes: Map<MemoSlotKey, ReadIndex> = Map.new()
 }
 
 /// Check whether `reads` contains `id`, caching sortedness (and, after repeated misses on large
@@ -1738,9 +1738,9 @@ priv fn foreign_readers_into(
 /// `local_end` matched `local`, and entries from `local_end` onward matched `foreign`.
 @derive(Copy)
 priv struct ReaderObs {
-    local: u32
-    local_end: u64
-    foreign: u32
+    priv local: u32
+    priv local_end: u64
+    priv foreign: u32
 }
 
 priv fn reader_obs_at(obs: ReaderObs, idx: u64) -> u32 {
