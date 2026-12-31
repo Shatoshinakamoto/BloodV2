@@ -250,9 +250,12 @@ test "rewrite bytes-to-vec applies cleanly, preserves distinct callees and shado
                 let fb = opt ?? lf.into_vec()
                 let lv = std.bytes.Bytes.new().into_vec()
                 for _ in 0..2 { lv.push(1u8) }
-                let _ = (raw, o, wrapped, vs, lz, fb, lv)
+                let lu = Vec.new<u64>()
+                for _ in 0..2 { lu.push(b.len()) }
+                let _ = (raw, o, wrapped, vs, lz, fb, lv, lu)
                 b.into_vec()
             }
+            pub fn lengths(b: std.bytes.Bytes, n: u64) -> Vec<u64> { [b.len() for _ in 0..n] }
             """)
         // Sibling file in `namespace app.sh` shadows `Vec` privately in the same package.
         b2b_put(ws, "app/sh_def.blood", "namespace app.sh\npriv struct Vec { priv n: u64 }\n")
@@ -280,6 +283,7 @@ test "rewrite bytes-to-vec applies cleanly, preserves distinct callees and shado
         assert lib.contains("let lz: Vec<u8> = .zeroed_u8(2)")
         assert lib.contains("let lf: Vec<u8> = move wv")
         assert lib.contains("move b\n")
+        assert lib.contains("pub fn lengths(b: Vec<u8>, n: u64) -> Vec<u64> { [b.len() for _ in 0..n] }")
 
         let sh_use = std.sys.Fs.read_text("$ws/app/sh_use.blood")?
         assert sh_use.contains("-> std.Vec<u8>") && sh_use.contains("std.Vec.new<u8>()")

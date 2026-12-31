@@ -534,14 +534,16 @@ priv fn is_rewrite_exempt_slot(full: str, types: blood.Types, type_args: [blood.
 }
 
 /// Whether a typed `Op.Intrinsic` may legitimately appear or disappear during a `bytes-to-vec`
-/// rewrite: `b[i] = v` (`BufSet`, normally 0 type args), `Vec.slice_mut<u8>` lowered by
-/// `call_try_container_intrinsic` (`BufSliceMut`), and `vec_cap` pre-sizing on a newly exposed
-/// `Vec.new<u8>()` (`BufGrowU8`), each only at `T = u8`. Flips to or from non-`u8` still change
-/// the tracked count and fail closed.
+/// rewrite: `b[i] = v` (`BufSet`, normally 0 type args) and `Vec.slice_mut<u8>` lowered by
+/// `call_try_container_intrinsic` (`BufSliceMut`) at `T = u8`, plus `BufGrowU8` at any `T`.
+/// Post-zonk `vec_cap` emits `BufGrowU8` only for non-`u8` elements (`!elem_may_be_u8`), so a loop
+/// whose `Bytes.len` call lowers to `buf_len` can newly gain `BufGrowU8<T>`; element-type flips
+/// stay covered by the paired `std.Vec.new<T>` call or `buf_new<T>` intrinsic (and `BufSet` /
+/// `BufSliceMut` flips to or from non-`u8` still change the tracked count and fail closed).
 priv fn is_rewrite_exempt_intrinsic(
     row: blood.intrinsics.IntrinsicId, types: blood.Types, type_args: [blood.TyId],
 ) -> bool {
-    row is .BufSet | .BufSliceMut | .BufGrowU8 && is_single_u8(types, type_args)
+    row is .BufGrowU8 || (row is .BufSet | .BufSliceMut && is_single_u8(types, type_args))
 }
 
 priv fn slot_display_name(
