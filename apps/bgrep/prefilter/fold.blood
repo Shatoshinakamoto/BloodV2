@@ -282,7 +282,8 @@ priv fn find_lit_probe(data: [u8], from: u64, to: u64, needle: [u8], fold: bool,
 }
 
 /// First ASCII case-folded `needle` at or after `from` inside `data[..to]`, probing two folded
-/// bytes via 128-byte AVX2 `(x | m) == c` (endpoints for repeated needles), or 256-byte scan for 1-byte needles.
+/// bytes via 128-byte AVX2 `(x | m) == c` (endpoints for repeated needles), or a 256-byte scan
+/// for 1-byte needles.
 pub fn find_fold(data: [u8], from: u64, to: u64, needle: [u8]) -> u64 {
     if needle.len == 0 || from >= to || to - from < needle.len { return to }
     find_fold_with_probe(data, from, to, needle, make_lit_probe(needle, true))

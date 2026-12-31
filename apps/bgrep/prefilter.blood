@@ -387,8 +387,8 @@ priv fn make_lit_probe(needle: [u8], fold: bool) -> LitScanProbe {
     if fold {
         if needle.len >= 2 {
             let (k1, k2) = match lit_probe_fold(needle) {
-                Option.Some(pr) => (pr.first, pr.second),
-                Option.None => (0u64, needle.len - 1u64),
+                .Some(pr) => (pr.first, pr.second),
+                .None => (0u64, needle.len - 1u64),
             }
             let c1: u8 = std.text.ascii_lower(needle[k1])
             let c2: u8 = std.text.ascii_lower(needle[k2])

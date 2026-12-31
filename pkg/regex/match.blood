@@ -773,9 +773,12 @@ pub fn Matcher.has_teddy(m: Matcher) -> bool {
     m.prog.teddy is Option.Some
 }
 
-/// Whether `m` compiled a `Teddy` prefilter whose shortest literal is at least two bytes.
-pub fn Matcher.has_multi_byte_teddy(m: Matcher) -> bool {
-    m.prog.teddy is Option.Some(td) && td.min_len() >= 2u64
+/// Shortest literal byte length (`>= 1`) of `m`'s compiled `Teddy` prefilter, or `.None`.
+pub fn Matcher.teddy_min_len(m: Matcher) -> Option<u64> {
+    match m.prog.teddy {
+        .Some(td) => .Some(td.min_len()),
+        .None => .None,
+    }
 }
 
 /// Whether `m` is a pure multi-literal alternation served directly by `Teddy`.

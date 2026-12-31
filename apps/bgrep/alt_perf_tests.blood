@@ -473,12 +473,14 @@ test "w7 par_pread_file multi-stripe recycling parity: ordering, dense, empty, -
 @derive(Copy)
 priv struct SpanSpySink {
     span_calls: u64 = 0u64,
+    wb_spans: u64 = 0u64,
     line_calls: u64 = 0u64,
     tail_calls: u64 = 0u64,
 }
 impl MatchSink for SpanSpySink {
-    fn on_span(mut s: Self, data: [u8], _at: u64, end: u64, _spans: bool, _limit: Option<u64>) -> u64 {
+    fn on_span(mut s: Self, data: [u8], at: u64, end: u64, _spans: bool, _limit: Option<u64>) -> u64 {
         s.span_calls += 1u64
+        if end - at == 1u64 { s.wb_spans += 1u64 }
         let le = std.bytes.find_byte(data, end, data.len(), NL)
         if le >= data.len() { data.len() } else { le + 1u64 }
     }
@@ -673,18 +675,29 @@ test "bgrep: repeated fold probe, multi-byte Teddy routing, and dense inner hand
         }
     }
     let dd = db.to_str()?
-    assert whole_out(dd.clone(), argv_opts(["-I", "-N", "-n", "level=[^ ]*@"])?)? == "64:2026 level=INFO level=a@b\n120:2026 trace=1 level=ok@end\n"
-    assert whole_out(dd.clone(), argv_opts(["-I", "-N", "-o", "level=[^ ]*@"])?)? == "level=a@\nlevel=ok@\n"
+    assert whole_out(dd.clone(), argv_opts(["-I", "-N", "-n", "level=[a-z]*@"])?)? == "64:2026 level=INFO level=a@b\n120:2026 trace=1 level=ok@end\n"
+    assert whole_out(dd.clone(), argv_opts(["-I", "-N", "-o", "level=[a-z]*@"])?)? == "level=a@\nlevel=ok@\n"
     assert whole_out(dd.clone(), argv_opts(["-I", "-N", "-v", "-c", "level=.*@"])?)? == "118\n"
     assert whole_out(dd.clone(), argv_opts(["-I", "-N", "-c", "2026.*@"])?)? == "2\n"
     assert whole_out(dd.clone(), argv_opts(["-I", "-N", "-c", "(?:le|tr).*@"])?)? == "2\n"
     assert whole_out(dd.clone(), argv_opts(["-I", "-N", "-o", "(?:le|tr).*@"])?)? == "level=INFO level=a@\ntrace=1 level=ok@\n"
     assert whole_out("level=INFO\n@\n", argv_opts(["-I", "-N", "-U", "(?s)level=.*@"])?)? == "level=INFO\n@\n"
     assert whole_out("level=a@\r\nlevel=b\r\n", argv_opts(["-I", "-N", "--crlf", "-o", "level=.*@"])?)? == "level=a@\r\n"
+    match Engine.new(argv_opts(["-I", "-N", "level=[a-z]*@"])?)? {
+        Engine.Regex { matcher, ascii_matcher, anchor, hints, anchored_matcher: .Some(am), anchored_skip, suffix_check, alt_req_plan: .None, whole_buf_ok, .. } => {
+            assert whole_buf_ok
+            let spy = SpanSpySink {}
+            // Anchored hits emit `mlen == 6`; whole-buffer handoff emits 1-byte `[end - 1, end)`.
+            drive_regex_prefix_anchored(dd, matcher, ascii_matcher, anchor, am, hints[0].view_of(), anchored_skip, suffix_check, .None, MatchFlags { fold: false, word: false, spans: false, whole_buf: .Allow }, .None, mut spy)
+            assert spy.span_calls == 2u64 && spy.wb_spans == 2u64
+        },
+        _ => assert false,
+    }
     match Engine.new(argv_opts(["-I", "-N", "(?:le|tr).*@"])?)? {
         Engine.Regex { matcher, ascii_matcher, anchor, hints, hint_plan, slice, whole_buf_ok, .. } => {
             let spy = SpanSpySink {}
-            drive_regex_lines_from(dd, 0u64, matcher, ascii_matcher, anchor, hints, hint_plan, slice is LineSlice.Tail, MatchFlags { fold: false, word: false, spans: false }, .None, mut spy, whole_buf_ok)
+            let wb: WholeBufMode = if whole_buf_ok { .Allow } else { .Off }
+            drive_regex_lines_from(dd, 0u64, matcher, ascii_matcher, anchor, hints, hint_plan, slice is LineSlice.Tail, MatchFlags { fold: false, word: false, spans: false, whole_buf: wb }, .None, mut spy)
             assert spy.tail_calls == 64u64 && spy.span_calls == 1u64
         },
         _ => assert false,
