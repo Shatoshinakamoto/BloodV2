@@ -257,6 +257,37 @@ pub fn std.text.trim_matches(s: str, cut: str) -> str {
     trim_matches_end_utf8(s, cut, lo)
 }
 
+/// Reserves `parts` once after `splitn` pushes its 8th single-byte-separated field, avoiding
+/// repeated doubling when `tail` has at least 256 bytes and more than 7 remaining delimiters.
+@inline(never)
+priv fn splitn_byte_reserve(mut parts: Vec<str>, tail: [u8], b: u8, n: u64)
+    requires n > 16u64
+{
+    let rest: u64 = tail.len
+    if rest < 256u64 { return }
+    let want: u64 = n - 9u64
+    let hits: u64 = if want >= rest {
+        std.bytes.count_byte(tail, b)
+    } else {
+        let h: u64 = 0u64
+        let pos: u64 = 0u64
+        while pos < rest {
+            let rem: u64 = rest - pos
+            let step: u64 = if rem < 4096u64 { rem } else { 4096u64 }
+            h = h + std.bytes.count_byte(tail[pos..pos + step], b)
+            if h >= want {
+                h = want
+                break
+            }
+            pos = pos + step
+        }
+        h
+    }
+    if hits > 7u64 {
+        parts.reserve(hits + 1u64)
+    }
+}
+
 /// `s` cut at `sep` into at most `n` parts, the last holding the rest whole: `"k=a=b".splitn("=", 2)`
 /// is `k` and `a=b`. An `n` of 0 gives no parts, and an empty `sep` gives `s` whole.
 @overflow(wrap)
@@ -291,6 +322,9 @@ pub fn std.text.splitn(s: str, sep: str, n: u64) -> Vec<str> {
             if count == limit {
                 parts.push(s[next..total].clone())
                 return parts
+            }
+            if count == 8u64 && n > 16u64 && next < total {
+                splitn_byte_reserve(mut parts, hay[next..total], b, n)
             }
             at = next
         }

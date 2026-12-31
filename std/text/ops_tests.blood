@@ -220,3 +220,144 @@ test "text.lines_views and split_views 64-byte SIMD boundaries, seam CRLF, and c
     let lvu = std.text.lines_views(u)
     assert lvu.len() == 2u64 && lvu[1] == "東京"
 }
+
+priv fn expected_str_cap(n: u64) -> u64 {
+    let v: Vec<str> = Vec.with_capacity<str>(n)
+    v.cap()
+}
+
+priv fn assert_splitn_matches(s: str, sep: str, n: u64) needs { std.test.Asserts } {
+    let got: Vec<str> = s.splitn(sep, n)
+    if n == 0u64 {
+        assert got.len() == 0u64
+        return
+    }
+    let full: Vec<str> = s.split(sep)
+    if full.len() <= n {
+        assert got == full
+        return
+    }
+    assert got.len() == n
+    let head: u64 = n - 1u64
+    for i in 0u64..head {
+        assert got[i] == full[i]
+    }
+    let tail: str = ""
+    for i in head..full.len() {
+        if i > head {
+            tail.push(sep)
+        }
+        tail.push(full[i])
+    }
+    assert got[head] == tail
+}
+
+test "splitn matches split and reserves single-byte tail once past 8 fields" {
+    let trailing8: str = "a,".repeat(8u64)
+
+    let tail255_miss: str = "a,".repeat(8u64)
+    tail255_miss.push("x".repeat(255u64))
+
+    let tail256_miss: str = "a,".repeat(8u64)
+    tail256_miss.push("x".repeat(256u64))
+
+    let tail255_dense: str = "a,".repeat(8u64)
+    tail255_dense.push("a,".repeat(127u64))
+    tail255_dense.push("a")
+
+    let tail256_dense: str = "a,".repeat(8u64)
+    tail256_dense.push("a,".repeat(128u64))
+
+    let trailing513: str = "a,".repeat(512u64)
+
+    let csv1025: str = "a,".repeat(1024u64)
+    csv1025.push("a")
+
+    let sparse11: str = "a,".repeat(8u64)
+    sparse11.push("x".repeat(4500u64))
+    sparse11.push(",")
+    sparse11.push("y".repeat(4500u64))
+    sparse11.push(",z")
+
+    let mb: str = "a::".repeat(20u64)
+    mb.push("end")
+
+    let utf8_csv: str = "é,東京,€,".repeat(40u64)
+    utf8_csv.push("😀")
+
+    let utf8_sep: str = "é・東京・€・".repeat(10u64)
+    utf8_sep.push("😀")
+
+    let limits: [u64; 10] = [0u64, 1u64, 2u64, 8u64, 9u64, 16u64, 17u64, 18u64, 1025u64, std.u64.MAX]
+    for i in 0u64..limits.len {
+        let n: u64 = limits[i]
+        assert_splitn_matches("", ",", n)
+        assert_splitn_matches(",", ",", n)
+        assert_splitn_matches("a,b,c,d", ",", n)
+        assert_splitn_matches(trailing8, ",", n)
+        assert_splitn_matches(tail255_miss, ",", n)
+        assert_splitn_matches(tail256_miss, ",", n)
+        assert_splitn_matches(tail255_dense, ",", n)
+        assert_splitn_matches(tail256_dense, ",", n)
+        assert_splitn_matches(trailing513, ",", n)
+        assert_splitn_matches(csv1025, ",", n)
+        assert_splitn_matches(sparse11, ",", n)
+        assert_splitn_matches(mb, "::", n)
+        assert_splitn_matches(utf8_csv, ",", n)
+        assert_splitn_matches(utf8_sep, "・", n)
+    }
+
+    let ib0: u64 = std.perf.heap_bytes()
+    let init8: Vec<str> = Vec.with_capacity<str>(8u64)
+    let init8_bytes: u64 = std.perf.heap_bytes() - ib0
+    assert init8.cap() == expected_str_cap(8u64)
+
+    let wb0: u64 = std.perf.heap_bytes()
+    let want: Vec<str> = csv1025.split(",")
+    let want_bytes: u64 = std.perf.heap_bytes() - wb0
+    assert want.len() == 1025u64
+
+    let full_limits: [u64; 2] = [1025u64, std.u64.MAX]
+    for i in 0u64..full_limits.len {
+        let a0: u64 = std.perf.heap_allocs()
+        let b0: u64 = std.perf.heap_bytes()
+        let got: Vec<str> = csv1025.splitn(",", full_limits[i])
+        let got_allocs: u64 = std.perf.heap_allocs() - a0
+        let got_bytes: u64 = std.perf.heap_bytes() - b0
+        assert got == want
+        assert got.cap() == want.cap()
+        assert got_allocs == 2u64
+        assert got_bytes == want_bytes + init8_bytes
+    }
+
+    let dense_big: str = "a,".repeat(4500u64)
+    dense_big.push("a")
+    let bound_limits: [u64; 3] = [16u64, 17u64, 20u64]
+    for i in 0u64..bound_limits.len {
+        let n: u64 = bound_limits[i]
+        let a0: u64 = std.perf.heap_allocs()
+        let got: Vec<str> = dense_big.splitn(",", n)
+        let got_allocs: u64 = std.perf.heap_allocs() - a0
+        assert got.len() == n
+        assert got.cap() == expected_str_cap(n)
+        assert got_allocs == 3u64
+        assert_splitn_matches(dense_big, ",", n)
+    }
+
+    let a256: u64 = std.perf.heap_allocs()
+    let got256: Vec<str> = tail256_dense.splitn(",", 200u64)
+    let allocs256: u64 = std.perf.heap_allocs() - a256
+    assert got256.len() == 137u64
+    assert got256.cap() == expected_str_cap(137u64)
+    assert allocs256 == 2u64
+    assert got256 == tail256_dense.split(",")
+
+    let got255: Vec<str> = tail255_dense.splitn(",", 200u64)
+    assert got255.len() == 136u64
+    assert got255 == tail255_dense.split(",")
+
+    let got_sp: Vec<str> = sparse11.splitn(",", 20u64)
+    assert got_sp.len() == 11u64
+    assert got_sp.cap() == expected_str_cap(16u64)
+    assert got_sp == sparse11.split(",")
+}
