@@ -27,7 +27,9 @@ priv fn write_synthetic_bytes_std(ws: str) needs { std.sys.Fs } {
         pub fn std.buf.get<T>(b: buf<T>, i: u64) -> T = @intrinsic("buf_get")
         pub fn std.buf.set<T>(mut b: buf<T>, i: u64, move x: T) = @intrinsic("buf_set")
         pub fn std.buf.push<T>(mut b: buf<T>, move x: T) = @intrinsic("buf_push")
+        pub fn std.buf.pop<T>(mut b: buf<T>) -> T = @intrinsic("buf_pop")
         pub fn std.buf.slice<T>(b: buf<T>, from: u64, to: u64) -> [T] = @intrinsic("buf_slice")
+        pub fn std.buf.slice_mut<T>(mut b: buf<T>, from: u64, to: u64) -> [T] = @intrinsic("buf_slice_mut")
         pub fn std.slice.len<T>(xs: [T]) -> u64 = @intrinsic("slice_len")
 
         @prelude
@@ -47,6 +49,7 @@ priv fn write_synthetic_bytes_std(ws: str) needs { std.sys.Fs } {
             acc
         }
         pub fn std.Vec.view_of<T>(v: std.Vec<T>) -> [T] { std.buf.slice(v.items, 0, v.items.len()) }
+        pub fn std.Vec.slice_mut<T>(mut v: std.Vec<T>, from: u64, to: u64) -> [T] { std.buf.slice_mut<T>(mut v.items, from, to) }
         pub fn std.Vec.set<T>(mut v: std.Vec<T>, i: u64, move x: T) fails { std.NotFound } {
             if i >= v.items.len() { fail std.NotFound {} }
             v.items.set(i, move x)
@@ -85,6 +88,7 @@ priv fn write_synthetic_bytes_std(ws: str) needs { std.sys.Fs } {
         pub fn std.bytes.Bytes.push_byte(mut b: std.bytes.Bytes, x: u8) { b.v.push_byte(x) }
         pub fn std.bytes.Bytes.byte(b: std.bytes.Bytes, i: u64) -> u8 { b.v.byte(i) }
         pub fn std.bytes.Bytes.view_range(b: std.bytes.Bytes, from: u64, to: u64) -> [u8] { b.v.view_range(from, to) }
+        pub fn std.bytes.Bytes.slice_mut(mut b: std.bytes.Bytes, from: u64, to: u64) -> [u8] { b.v.slice_mut(from, to) }
         pub fn std.bytes.Bytes.write_spare(mut b: std.bytes.Bytes, max_add: u64, f: |mut std.bytes.SpareWriter| -> () fails E) -> u64 fails E {
             let _ = max_add
             let sw = std.bytes.SpareWriter { n: 0 }
@@ -219,6 +223,7 @@ test "rewrite bytes-to-vec applies cleanly, preserves distinct callees and shado
                     .B => ()
                 }
                 let _ = b.view_range(0, 1)
+                let _ = b.slice_mut(0, 1)
                 let _ = b.byte(0)
                 let s = State { buf: std.bytes.Bytes.zeroed(4), idx: 1, val: 7u8 }
                 s.buf.set(s.idx, s.val)
@@ -243,7 +248,9 @@ test "rewrite bytes-to-vec applies cleanly, preserves distinct callees and shado
                 let lz: std.bytes.Bytes = .zeroed(2)
                 let lf: std.bytes.Bytes = .from_vec(move wv)
                 let fb = opt ?? lf.into_vec()
-                let _ = (raw, o, wrapped, vs, lz, fb)
+                let lv = std.bytes.Bytes.new().into_vec()
+                for _ in 0..2 { lv.push(1u8) }
+                let _ = (raw, o, wrapped, vs, lz, fb, lv)
                 b.into_vec()
             }
             """)
@@ -463,7 +470,7 @@ test "rewrite bytes-to-vec fails closed atomically with exact offsets and compos
         // Stripping `from_vec` must also reject silent generic type-argument flips (e.g. `Vec<u8>`
         // -> `[u8; 2]` with zero type errors) across calls, defaulted nominals, `Vec.fold`, and
         // recursive `SelfRef` calls, while keeping `Bytes` -> `Vec<u8>` (including 2-hop slots).
-        let flip_cases: [(str, str); 4] = [
+        let flip_cases: [(str, str); 5] = [
             (
                 "namespace app\npub fn id<T>(move x: T) -> T { x }\npub trait Tag { fn mark(x: Self) -> u64 }\nimpl Tag for std.bytes.Bytes { fn mark(x: Self) -> u64 { let _ = x; 1 } }\nimpl Tag for [u8; 2] { fn mark(x: Self) -> u64 { let _ = x; 2 } }\npub fn f() -> u64 { let b = std.bytes.Bytes.from_vec(id([1u8, 2u8])); b.mark() }\n",
                 "app.id",
@@ -479,6 +486,10 @@ test "rewrite bytes-to-vec fails closed atomically with exact offsets and compos
             (
                 "namespace app\npub fn rec<T>(move x: T, n: u64) -> T { if n > 0 { let b = std.bytes.Bytes.from_vec(rec([1u8, 2u8], 0)); let _ = b }; x }\n",
                 "self",
+            ),
+            (
+                "namespace app\npub fn f() -> u64 { let b = std.bytes.Bytes.from_vec(std.buf.get(std.buf.filled(1, [1u8, 2u8]), 0).clone()); b.len() }\n",
+                "buf_filled",
             ),
         ]
         for (src, want_sym) in flip_cases {
@@ -702,6 +713,69 @@ test "rewrite bytes-to-vec fails closed atomically with exact offsets and compos
         let r22_ok = run_bytes_to_vec_pass(mut disk, ws22, db, .Commit, ["app/api"], .Compact)
         if r22_ok.code != 0 { assert "ws22_ok code=${r22_ok.code}: ${r22_ok.text}" == "" }
         assert std.sys.Fs.read_text("$ws22/app/api/lib.blood")?.contains("-> Vec<u8>")
+        assert workspace_issues(mut disk, ws22, db) == ""
+
+        // Directional `Bytes -> Vec<u8>` guard: reverse `Vec<u8> -> Bytes` flips (unselected
+        // default, nested nominal, same-def opposite pair including deferred `PendingCall`,
+        // `std.Default.default`, and `std.buf.{new,pop}` intrinsics) and newly introduced
+        // `std.bytes.Bytes.*` calls (including same-def cancellation) fail closed atomically, while
+        // untouched `Bytes.*` calls on an unselected producer and nested `Bytes -> Vec<u8>` pass.
+        b2b_put(ws22, "app/other/use.blood", """
+            namespace app
+            pub enum Pick<T = std.bytes.Bytes> { A, B(T) }
+            pub fn mk_bytes() -> std.bytes.Bytes { std.bytes.Bytes.zeroed(1) }
+            pub fn take_bytes(move b: std.bytes.Bytes) -> u64 { b.len() }
+            """)
+        let rev_cases: [(str, str); 8] = [
+            (
+                "namespace app\npub fn mk_pick<T: std.Default>(p: Pick<T>) -> T { let _ = p; std.Default.default() }\npub fn f() -> u64 { let b = std.bytes.Bytes.from_vec(mk_pick(Pick.A)); b.len() }\n",
+                "call to `app.mk_pick` changed target or type arguments",
+            ),
+            (
+                "namespace app\npub fn mk_pick<T: std.Default>(p: Pick<T>) -> T { let _ = p; std.Default.default() }\npub fn f() -> u64 { let a = std.bytes.Bytes.from_vec(mk_pick(Pick.A)); let b: std.bytes.Bytes = mk_pick(Pick.A); a.len() + b.len() }\n",
+                "call to `app.mk_pick` changed target or type arguments",
+            ),
+            (
+                "namespace app\npub fn id<T>(move x: T) -> T { x }\npub fn f() -> u64 { let o = id(Option.Some(app.mk_bytes().into_vec())); let _ = o; 0 }\n",
+                "call to `app.id` changed target or type arguments",
+            ),
+            (
+                "namespace app\npub fn f() -> u64 { app.take_bytes(std.bytes.Bytes.from_vec(std.Default.default())) }\n",
+                "call to `std.Default.default` changed target or type arguments",
+            ),
+            (
+                "namespace app\npub fn mk_def<T: std.Default>() -> T { std.Default.default() }\npub fn f() -> u64 { let a = std.bytes.Bytes.from_vec(mk_def()); let b: std.bytes.Bytes = mk_def(); app.take_bytes(move a) + b.len() }\n",
+                "call to `app.mk_def` changed target or type arguments",
+            ),
+            (
+                "namespace app\npub fn f() -> u64 { let b = std.buf.new(); app.take_bytes(std.bytes.Bytes.from_vec(std.buf.pop(mut b))) }\n",
+                "call to `buf_pop` changed target or type arguments",
+            ),
+            (
+                "namespace app\npub fn f() -> u64 { app.mk_bytes().into_vec().len() }\n",
+                "rewrite introduced a call to `std.bytes.Bytes.len`",
+            ),
+            (
+                "namespace app\npub fn f() -> u64 { let a = std.bytes.Bytes.new(); a.len() + app.mk_bytes().into_vec().len() }\n",
+                "rewrite introduced a call to `std.bytes.Bytes.len`",
+            ),
+        ]
+        for (src, want_msg) in rev_cases {
+            b2b_put(ws22, "app/api/lib.blood", src)
+            let bi = workspace_issues(mut disk, ws22, db)
+            if bi != "" { assert "ws22_rev ($want_msg) baseline issues: $bi" == "" }
+            let rr = run_bytes_to_vec_pass(mut disk, ws22, db, .Commit, ["app/api"], .Compact)
+            if !(rr.code == 1 && rr.text.contains("app/api/lib.blood:") && rr.text.contains(want_msg)) {
+                assert "ws22_rev ($want_msg) code=${rr.code}: ${rr.text}" == ""
+            }
+            if want_msg.contains("buf_pop") && !rr.text.contains("call to `buf_new` changed target or type arguments") {
+                assert "ws22_rev missing buf_new: ${rr.text}" == ""
+            }
+            assert std.sys.Fs.read_text("$ws22/app/api/lib.blood")? == src
+        }
+        b2b_put(ws22, "app/api/lib.blood", "namespace app\npub fn id<T>(move x: T) -> T { x }\npub fn ok() -> u64 { let a = std.bytes.Bytes.zeroed(1); a.set(0, app.mk_bytes().byte(0)); let o = id(Option.Some(std.bytes.Bytes.new())); let _ = o; a.len() + app.mk_bytes().len() }\n")
+        let r22_keep = run_bytes_to_vec_pass(mut disk, ws22, db, .Commit, ["app/api"], .Compact)
+        if r22_keep.code != 0 { assert "ws22_keep code=${r22_keep.code}: ${r22_keep.text}" == "" }
         assert workspace_issues(mut disk, ws22, db) == ""
 
         // 12c. Selected direct `Bytes` impls (even uncalled) and unguarded trait-op calls whose

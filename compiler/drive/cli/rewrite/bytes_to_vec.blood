@@ -462,31 +462,86 @@ priv fn resolve_op_target(
     .Some((owner_id, op_name))
 }
 
+priv struct CallSite {
+    priv from: u64
+    priv to: u64
+    priv seq: u64
+    priv type_args: Vec<blood.TyId>
+}
+
+priv struct CallSiteSeq {
+    priv disp: str
+    priv earliest_off: u64
+    priv has_generic: bool = false
+    priv sites: Vec<CallSite> = []
+}
+
+priv fn record_call_site(
+    mut calls: Map<str, CallSiteSeq>,
+    move key: str,
+    from: u64,
+    to: u64,
+    disp: str,
+    move type_args: Vec<blood.TyId>,
+    mut has_multi_generic: bool,
+) {
+    let is_gen = type_args.len() > 0
+    let entry = calls.remove(key) ?? CallSiteSeq { disp: disp.clone(), earliest_off: from }
+    if from < entry.earliest_off { entry.earliest_off = from }
+    if is_gen { entry.has_generic = true }
+    let seq = entry.sites.len()
+    entry.sites.push(CallSite { from, to, seq, type_args: move type_args })
+    if entry.has_generic && entry.sites.len() > 1 { has_multi_generic = true }
+    calls.insert(move key, move entry)
+}
+
 priv struct CoreCallSummary {
-    /// Keyed by `"${owner_id.hi}:${owner_id.lo}:$op_name"` plus normalized `type_args` suffix.
-    priv trait_ops: Map<str, (u64, u64, str)> = Map.new()
-    /// Non-exempt `Callee.Slot` calls (including `DotTier.TraitHelper`) and generic `SelfRef` /
-    /// `Member` calls, keyed by target id plus normalized `type_args` suffix.
-    priv slot_calls: Map<str, (u64, u64, str)> = Map.new()
+    /// Keyed by `"${owner_id.hi}:${owner_id.lo}:$op_name"` -> recorded call sites.
+    priv trait_ops: Map<str, CallSiteSeq> = Map.new()
+    /// Non-exempt `Callee.Slot` calls (including `DotTier.TraitHelper`), generic `SelfRef` /
+    /// `Member` calls, and non-exempt typed `Op.Intrinsic` ops, keyed by target id.
+    priv slot_calls: Map<str, CallSiteSeq> = Map.new()
     /// Keyed by full `std.bytes.Bytes.*` name -> `(count, earliest_off, reason)`.
     priv watched_bytes: Map<str, (u64, u64, str)> = Map.new()
+    /// Every `std.bytes.Bytes.*` and `std.bytes.set_byte` call keyed by full name -> closing-byte
+    /// offset (`sp.to - 1`), or `.None` when unspanned, to reject newly introduced `Bytes` calls
+    /// (even when another call to the same `Bytes` function was rewritten in the same definition).
+    priv bytes_calls: Map<str, Vec<Option<u64>>> = Map.new()
+    priv has_multi_generic: bool = false
     priv cli_off: Option<u64> = .None
     priv trait_hit: Option<(u64, str, str)> = .None
     priv incomplete: bool = false
 }
 
-/// Whether a `Callee.Slot` target may legitimately appear or disappear during a `bytes-to-vec`
-/// rewrite (`b[i] = v` lowers to `Intrinsic(.BufSet)`, not a `Callee.Slot`). Every `Bytes` ->
-/// `std.Vec` destination is concrete (0 type args) or parameterized solely by `T = u8`; other
-/// `std.Vec` instantiations (such as `Vec.fold<T, U>` or `Vec.new<Bytes>`) stay tracked so
-/// generic type-argument flips cannot hide behind the exemption.
-priv fn is_rewrite_exempt_slot(full: str, types: blood.Types, type_args: [blood.TyId]) -> bool {
-    if full == "std.bytes.set_byte" || full.starts_with("std.bytes.Bytes.") { return true }
-    if !full.starts_with("std.Vec.") { return false }
-    if type_args.len() == 0 { return true }
+priv fn is_single_u8(types: blood.Types, type_args: [blood.TyId]) -> bool {
     if type_args.len() != 1 { return false }
     let ti = blood.Ordinal.index(type_args[0])
     ti < types.nodes.len() && types.nodes[ti] is .Int { signed: false, bits: 8 }
+}
+
+priv fn is_bytes_slot(full: str) -> bool {
+    full == "std.bytes.set_byte" || full.starts_with("std.bytes.Bytes.")
+}
+
+/// Whether a `Callee.Slot` target may legitimately appear or disappear during a `bytes-to-vec`
+/// rewrite (`std.bytes.Bytes.*` / `set_byte` are separately checked against newly introduced
+/// candidate calls). Every `Bytes` -> `std.Vec` destination is concrete (0 type args) or
+/// parameterized solely by `T = u8`; other `std.Vec` instantiations (such as `Vec.fold<T, U>` or
+/// `Vec.new<Bytes>`) stay tracked so generic type-argument flips cannot hide behind the exemption.
+priv fn is_rewrite_exempt_slot(full: str, types: blood.Types, type_args: [blood.TyId]) -> bool {
+    if is_bytes_slot(full) { return true }
+    full.starts_with("std.Vec.") && (type_args.len() == 0 || is_single_u8(types, type_args))
+}
+
+/// Whether a typed `Op.Intrinsic` may legitimately appear or disappear during a `bytes-to-vec`
+/// rewrite: `b[i] = v` (`BufSet`, normally 0 type args), `Vec.slice_mut<u8>` lowered by
+/// `call_try_container_intrinsic` (`BufSliceMut`), and `vec_cap` pre-sizing on a newly exposed
+/// `Vec.new<u8>()` (`BufGrowU8`), each only at `T = u8`. Flips to or from non-`u8` still change
+/// the tracked count and fail closed.
+priv fn is_rewrite_exempt_intrinsic(
+    row: blood.intrinsics.IntrinsicId, types: blood.Types, type_args: [blood.TyId],
+) -> bool {
+    row is .BufSet | .BufSliceMut | .BufGrowU8 && is_single_u8(types, type_args)
 }
 
 priv fn slot_display_name(
@@ -504,9 +559,19 @@ priv fn slot_display_name(
     }
 }
 
-priv fn diff_core_call_counts(
-    move base_map: Map<str, (u64, u64, str)>,
-    move cand_map: Map<str, (u64, u64, str)>,
+priv fn sort_call_sites(mut sites: Vec<CallSite>) {
+    sites.sort_by { a, b =>
+        match a.to.cmp(b.to) {
+            .Equal => a.seq.cmp(b.seq)
+            ord => ord
+        }
+    }
+}
+
+priv fn diff_core_calls(
+    move base_map: Map<str, CallSiteSeq>,
+    move cand_map: Map<str, CallSiteSeq>,
+    mut norm: NormTypes,
     path: str,
     def_off: u64,
     changed_hint: str,
@@ -514,8 +579,18 @@ priv fn diff_core_call_counts(
     mut guard_by_file: Map<str, Vec<blood.rewrite.Migration.Note>>,
 ) {
     let b_entries = (move base_map).into_entries()
-    for (key, (bc, boff, disp)) in move b_entries {
-        let cc = match cand_map.remove(key) { .Some((n, _, _)) => n, .None => 0 }
+    for (key, bseq) in move b_entries {
+        let CallSiteSeq { disp, earliest_off: boff, has_generic: bgen, sites: bsites } = move bseq
+        let bc = bsites.len()
+        let .Some(cseq) = cand_map.remove(key) else {
+            push_missing_dot_note(
+                mut guard_by_file, path, boff, disp,
+                "call to `$disp` changed target or type arguments during rewrite ($changed_hint); migrate manually",
+            )
+            continue
+        }
+        let CallSiteSeq { has_generic: cgen, sites: csites, .. } = move cseq
+        let cc = csites.len()
         if cc < bc {
             push_missing_dot_note(
                 mut guard_by_file, path, boff, disp,
@@ -526,14 +601,143 @@ priv fn diff_core_call_counts(
                 mut guard_by_file, path, def_off, disp,
                 "rewrite introduced a call to `$disp` ($added_hint); migrate manually",
             )
+        } else if bgen || cgen {
+            // Pair in source-span end (post-order) so deferred `PendingCall` / `PendingDot` ops
+            // appended late to `g.ops.rows` cannot swap an opposite `Bytes` <-> `Vec<u8>` pair;
+            // unspanned ops (such as derived `impl`s) keep CFG scan order via `seq`.
+            if bc > 1 {
+                sort_call_sites(mut bsites)
+                sort_call_sites(mut csites)
+            }
+            for j in 0..bc {
+                if !norm_type_args_allow(mut norm, bsites[j].type_args.view_of(), csites[j].type_args.view_of()) {
+                    push_missing_dot_note(
+                        mut guard_by_file, path, bsites[j].from, disp,
+                        "call to `$disp` changed target or type arguments during rewrite ($changed_hint); migrate manually",
+                    )
+                    break
+                }
+            }
         }
     }
     let c_rest = (move cand_map).into_entries()
-    for (_, (_, _, disp)) in move c_rest {
+    for (_, cseq) in move c_rest {
+        let disp = cseq.disp
         push_missing_dot_note(
             mut guard_by_file, path, def_off, disp,
             "rewrite introduced a call to `$disp` ($added_hint); migrate manually",
         )
+    }
+}
+
+priv struct PendingBytesCall {
+    priv last: u64
+    priv def_idx: u64
+    priv def_off: u64
+    priv full: str
+}
+
+priv struct BytesCallGuard {
+    priv base_sites: Map<str, u64> = Map.new()
+    priv pending: Map<str, Vec<PendingBytesCall>> = Map.new()
+}
+
+priv fn push_introduced_bytes_note(
+    mut guard_by_file: Map<str, Vec<blood.rewrite.Migration.Note>>,
+    path: str, off: u64, full: str,
+) {
+    push_missing_dot_note(
+        mut guard_by_file, path, off, full,
+        "rewrite introduced a call to `$full` (for example after removing `into_vec` across an unselected boundary); include the producer or migrate manually",
+    )
+}
+
+/// Reject candidate `std.bytes.Bytes.*` / `set_byte` calls absent from the baseline definition.
+/// Count increases fail immediately; equal-or-smaller counts in non-derived definitions queue each
+/// call's closing byte (`sp.to - 1`, avoiding adjacent deletions at `sp.to`) so a removed call and
+/// a newly introduced call in the same definition cannot cancel. `flush_pending_bytes_calls` then
+/// unshifts once per file with a single `SpanUnshiftCursor`.
+priv fn queue_bytes_call_check(
+    move base_calls: Map<str, Vec<Option<u64>>>,
+    move cand_calls: Map<str, Vec<Option<u64>>>,
+    def_idx: u64,
+    is_derived: bool,
+    path: str,
+    cpath: str,
+    def_off: u64,
+    mut guard: BytesCallGuard,
+    mut guard_by_file: Map<str, Vec<blood.rewrite.Migration.Note>>,
+) {
+    let c_entries = (move cand_calls).into_entries()
+    for (full, clasts) in move c_entries {
+        let blasts = base_calls.remove(full) ?? []
+        if clasts.len() > blasts.len() {
+            push_introduced_bytes_note(mut guard_by_file, path, def_off, full)
+            continue
+        }
+        if is_derived { continue }
+        if cpath != path {
+            push_introduced_bytes_note(mut guard_by_file, path, def_off, full)
+            continue
+        }
+        let b_unsp: u64 = 0
+        for b in blasts {
+            match b {
+                .Some(bl) => {
+                    let key = "$def_idx:$full:$bl"
+                    let prev = guard.base_sites.get_cloned(key) ?? 0
+                    guard.base_sites.insert(move key, prev + 1)
+                }
+                .None => { b_unsp += 1 }
+            }
+        }
+        let c_unsp: u64 = 0
+        for c in clasts { if c is .None { c_unsp += 1 } }
+        if c_unsp > b_unsp {
+            push_introduced_bytes_note(mut guard_by_file, path, def_off, full)
+            continue
+        }
+        for c in clasts {
+            if c is .Some(cl) {
+                guard.pending.push_entry<str, PendingBytesCall>(
+                    path.clone(), PendingBytesCall { last: cl, def_idx, def_off, full: full.clone() },
+                )
+            }
+        }
+    }
+}
+
+priv fn flush_pending_bytes_calls(
+    planned: [(str, Vec<blood.rewrite.SpanEdit>)],
+    planned_at: Map<str, u64>,
+    move guard: BytesCallGuard,
+    mut guard_by_file: Map<str, Vec<blood.rewrite.Migration.Note>>,
+) {
+    let BytesCallGuard { base_sites, pending } = move guard
+    let no_edits: [blood.rewrite.SpanEdit] = []
+    let reported = Set.new<str>()
+    let entries = (move pending).into_entries()
+    for (fp, rows) in move entries {
+        let edits: [blood.rewrite.SpanEdit] = match planned_at.get_cloned(fp) {
+            .Some(pi) => planned[pi].1.view_of()
+            .None => no_edits
+        }
+        if edits.len() > 0 { rows.sort_by { a, b => a.last.cmp(b.last) } }
+        let cur = blood.rewrite.SpanUnshiftCursor.new()
+        for row in move rows {
+            let u = if edits.len() > 0 { cur.unshift(edits, row.last) } else { row.last }
+            let key = "${row.def_idx}:${row.full}:$u"
+            let rem = base_sites.get_cloned(key) ?? 0
+            if rem > 0 {
+                base_sites.insert(move key, rem - 1)
+            } else {
+                let rk = "${row.def_idx}:${row.full}"
+                if !reported.contains(rk) {
+                    let _ = reported.insert(move rk)
+                    push_introduced_bytes_note(mut guard_by_file, fp, row.def_off, row.full)
+                }
+            }
+        }
     }
 }
 
@@ -546,11 +750,81 @@ priv struct CallScanMode {
 }
 
 /// Per-definition shared `Types` arena that hash-conses baseline and candidate call `type_args`
-/// by resolved `DefId`, normalizing `std.bytes.Bytes` to `std.Vec<u8>`.
+/// by resolved `DefId`, keeping `std.bytes.Bytes` and `std.Vec<u8>` distinct so `norm_ty_allows`
+/// checks substitution directionally (`Bytes -> Vec<u8>` only).
 priv struct NormTypes {
     priv ix: blood.TypeInterner = blood.TypeInterner.new()
     priv table: blood.Types = blood.Types { nodes: [] }
     priv defs: Map<blood_core.DefId, u16> = Map.new()
+    priv bytes_slot: Option<u16> = .None
+    priv vec_slot: Option<u16> = .None
+    priv allow_memo: Map<(u64, u64), bool> = Map.new()
+}
+
+priv fn is_norm_bytes_to_vec(norm: NormTypes, bi: u64, ci: u64) -> bool {
+    let .Some(bs) = norm.bytes_slot else { return false }
+    let .Some(vs) = norm.vec_slot else { return false }
+    let .Named { slot: bslot, args: bargs } = norm.table.nodes[bi] else { return false }
+    let .Named { slot: cslot, args: cargs } = norm.table.nodes[ci] else { return false }
+    !bslot.forwarded && bslot.slots.len() == 1 && bslot.slots[0] == bs && bargs.len() == 0
+        && !cslot.forwarded && cslot.slots.len() == 1 && cslot.slots[0] == vs
+        && is_single_u8(norm.table, cargs.view_of())
+}
+
+priv fn norm_kids_allow(
+    mut norm: NormTypes, base: blood.TyId, cand: blood.TyId, count: u64, depth: u64,
+) -> bool {
+    for k in 0..count {
+        let lk = blood.ty_kid(norm.table, base, k)
+        let rk = blood.ty_kid(norm.table, cand, k)
+        if !norm_ty_allows(mut norm, lk, rk, depth) { return false }
+    }
+    true
+}
+
+/// Whether `cand` equals `base` up to replacing zero or more occurrences of `std.bytes.Bytes`
+/// with `std.Vec<u8>` (rejecting the reverse `std.Vec<u8> -> std.bytes.Bytes` and any other flip).
+priv fn norm_ty_allows(
+    mut norm: NormTypes, base: blood.TyId, cand: blood.TyId, depth: u64,
+) -> bool {
+    if base == cand { return true }
+    if depth >= MAX_FIX_CFG_DEPTH { return false }
+    let bi = blood.Ordinal.index(base)
+    let ci = blood.Ordinal.index(cand)
+    if bi >= norm.table.nodes.len() || ci >= norm.table.nodes.len() { return false }
+    let key = (bi, ci)
+    if norm.allow_memo.get_cloned(key) is .Some(ok) { return ok }
+    let ok = if is_norm_bytes_to_vec(norm, bi, ci) {
+        true
+    } else {
+        let step = blood.ty_step(norm.table, base, norm.table, cand, .Exact)
+        match step {
+            .Differ => false
+            .Same => true
+            .Kid { left, right, .. } => norm_ty_allows(mut norm, left, right, depth + 1)
+            .Kids { count } => norm_kids_allow(mut norm, base, cand, count, depth + 1)
+            .Nominal { count } => {
+                let same_head = match (norm.table.nodes[bi], norm.table.nodes[ci]) {
+                    (.Named { slot: ls, .. }, .Named { slot: rs, .. })
+                    | (.Variant { slot: ls, .. }, .Variant { slot: rs, .. }) => ls == rs
+                    _ => false
+                }
+                same_head && norm_kids_allow(mut norm, base, cand, count, depth + 1)
+            }
+        }
+    }
+    norm.allow_memo.insert(key, ok)
+    ok
+}
+
+priv fn norm_type_args_allow(
+    mut norm: NormTypes, base_args: [blood.TyId], cand_args: [blood.TyId],
+) -> bool {
+    if base_args.len() != cand_args.len() { return false }
+    for k in 0..base_args.len() {
+        if !norm_ty_allows(mut norm, base_args[k], cand_args[k], 0) { return false }
+    }
+    true
 }
 
 priv struct CallScanCaches {
@@ -594,7 +868,6 @@ priv fn intern_norm_ty(
     mut cs: blood.query.QuerySession,
     types: blood.Types,
     slot_lineages: [Option<blood.ingest.Lineage>],
-    sem: SemanticBaseline,
     ty: blood.TyId,
     depth: u64,
     mut memo: Map<u64, blood.TyId>,
@@ -609,22 +882,16 @@ priv fn intern_norm_ty(
         .Infer => return .None
         .Named { slot, args } => {
             let .Some(target) = resolve_norm_slot_path(mut cs, slot_lineages, slot, mut caches.slot_cache) else { return .None }
-            if args.len() == 0 && target is .Some(id) && sem.bytes_id == .Some(id) && sem.vec_id is .Some(vid) {
-                let .Some(vslot) = intern_norm_def_slot(mut caches.norm_types, vid) else { return .None }
-                let u8_ty = caches.norm_types.ix.intern(mut caches.norm_types.table, .Int { signed: false, bits: 8 })
-                .Named { slot: vslot, args: [u8_ty] }
-            } else {
-                let nslot: blood.SlotPath = match target {
-                    .Some(id) => intern_norm_def_slot(mut caches.norm_types, id) ?? return .None
-                    .None => blood.SlotPath { slots: [] }
-                }
-                let kids: Vec<blood.TyId> = Vec.with_capacity(args.len())
-                for a in args {
-                    let .Some(k) = intern_norm_ty(mut cs, types, slot_lineages, sem, a, depth + 1, mut memo, mut caches) else { return .None }
-                    kids.push(k)
-                }
-                .Named { slot: nslot, args: kids }
+            let nslot: blood.SlotPath = match target {
+                .Some(id) => intern_norm_def_slot(mut caches.norm_types, id) ?? return .None
+                .None => blood.SlotPath { slots: [] }
             }
+            let kids: Vec<blood.TyId> = Vec.with_capacity(args.len())
+            for a in args {
+                let .Some(k) = intern_norm_ty(mut cs, types, slot_lineages, a, depth + 1, mut memo, mut caches) else { return .None }
+                kids.push(k)
+            }
+            .Named { slot: nslot, args: kids }
         }
         .Variant { slot, variant } => {
             let .Some(target) = resolve_norm_slot_path(mut cs, slot_lineages, slot, mut caches.slot_cache) else { return .None }
@@ -637,7 +904,7 @@ priv fn intern_norm_ty(
         _ => {
             let kids: Vec<blood.TyId> = []
             while blood.ty_child_at(node, kids.len()) is .Some(child) {
-                let .Some(k) = intern_norm_ty(mut cs, types, slot_lineages, sem, child, depth + 1, mut memo, mut caches) else { return .None }
+                let .Some(k) = intern_norm_ty(mut cs, types, slot_lineages, child, depth + 1, mut memo, mut caches) else { return .None }
                 kids.push(k)
             }
             blood.ty_with_children(node, kids)
@@ -648,26 +915,35 @@ priv fn intern_norm_ty(
     .Some(out)
 }
 
-priv fn norm_type_args_suffix(
+priv fn intern_norm_type_args(
     mut cs: blood.query.QuerySession,
     types: blood.Types,
     slot_lineages: [Option<blood.ingest.Lineage>],
-    sem: SemanticBaseline,
     type_args: [blood.TyId],
     mut memo: Map<u64, blood.TyId>,
     mut caches: CallScanCaches,
-) -> Option<str> needs { std.sys.Fs } {
-    if type_args.len() == 0 { return .Some("") }
-    let out = "<"
-    for i in 0..type_args.len() {
-        if i > 0 { out.push(",") }
-        let .Some(id) = intern_norm_ty(mut cs, types, slot_lineages, sem, type_args[i], 0, mut memo, mut caches) else {
+) -> Option<Vec<blood.TyId>> needs { std.sys.Fs } {
+    if type_args.len() == 0 { return .Some([]) }
+    let out: Vec<blood.TyId> = Vec.with_capacity(type_args.len())
+    for a in type_args {
+        let .Some(id) = intern_norm_ty(mut cs, types, slot_lineages, a, 0, mut memo, mut caches) else {
             return .None
         }
-        out.push("${blood.Ordinal.index(id)}")
+        out.push(id)
     }
-    out.push(">")
-    .Some(out)
+    .Some(move out)
+}
+
+priv fn call_op_span(
+    g: blood.cfg.Cfg, oi: u64, file_lo: u64, expr_spans: [blood.ingest.ExprSpan],
+) -> (u64, u64, Option<u64>) {
+    if oi < g.spans.rows.len() && g.spans.rows[oi] is .Some(eid)
+        && bytes_to_vec_expr_span(file_lo, expr_spans, eid.to_u64()) is .Some(sp)
+    {
+        (sp.from, sp.to, .Some(sp.to - 1))
+    } else {
+        (file_lo, file_lo, .None)
+    }
 }
 
 priv fn scan_core_cfg_calls(
@@ -686,10 +962,20 @@ priv fn scan_core_cfg_calls(
     let no_hashes: [blood.Hash] = []
     let ty_memo = Map.new<u64, blood.TyId>()
     for oi in 0..g.ops.rows.len() {
+        if g.ops.rows[oi] is .Intrinsic { row, type_args, .. } {
+            if out.incomplete || type_args.len() == 0 { continue }
+            let targs = type_args.view_of()
+            if is_rewrite_exempt_intrinsic(row, g.types, targs) { continue }
+            let .Some(ta) = intern_norm_type_args(mut cs, g.types, slot_lineages, targs, mut ty_memo, mut caches) else {
+                out.incomplete = true; continue
+            }
+            let (from, to, _) = call_op_span(g, oi, mode.file_lo, expr_spans)
+            let nm = blood.Name.name(row)
+            record_call_site(mut out.slot_calls, "intrinsic:$nm", from, to, nm, move ta, mut out.has_multi_generic)
+            continue
+        }
         let .Call { callee, type_args, evidence, .. } = g.ops.rows[oi] else { continue }
-        let off = if oi < g.spans.rows.len() && g.spans.rows[oi] is .Some(eid)
-            && bytes_to_vec_expr_span(mode.file_lo, expr_spans, eid.to_u64()) is .Some(sp)
-        { sp.from } else { mode.file_lo }
+        let (off, end_off, last_byte) = call_op_span(g, oi, mode.file_lo, expr_spans)
         if mode.check_guarded {
             let ev_hits = GuardedHits {}
             if callee is .Op { slot, .. }
@@ -718,11 +1004,14 @@ priv fn scan_core_cfg_calls(
                 )? else {
                     out.incomplete = true; continue
                 }
-                let .Some(ta) = norm_type_args_suffix(mut cs, g.types, slot_lineages, sem, targs, mut ty_memo, mut caches) else {
+                let .Some(ta) = intern_norm_type_args(mut cs, g.types, slot_lineages, targs, mut ty_memo, mut caches) else {
                     out.incomplete = true; continue
                 }
                 let owner_full = lint_k2_name(entries, entry_at, owner_id, mut caches.names)
-                bump_call_count(mut out.trait_ops, "${owner_id.hi}:${owner_id.lo}:$op_name$ta", off, "$owner_full.$op_name")
+                record_call_site(
+                    mut out.trait_ops, "${owner_id.hi}:${owner_id.lo}:$op_name",
+                    off, end_off, "$owner_full.$op_name", move ta, mut out.has_multi_generic,
+                )
             }
             .Slot { slot } => {
                 let .Some((tid, _)) = find_slot_target(slot, slot_lineages, no_hashes) else {
@@ -730,6 +1019,9 @@ priv fn scan_core_cfg_calls(
                 }
                 let full = lint_k2_name(entries, entry_at, tid, mut caches.names)
                 if full == "" { out.incomplete = true; continue }
+                if is_bytes_slot(full) {
+                    out.bytes_calls.push_entry<str, Option<u64>>(full.clone(), last_byte)
+                }
                 if mode.track_watched_bytes {
                     let h = blood.slot_lineage_handle(tid.hi, tid.lo)
                     match sem.dot_targets.get_cloned(h) {
@@ -742,25 +1034,28 @@ priv fn scan_core_cfg_calls(
                     }
                 }
                 if !is_rewrite_exempt_slot(full, g.types, targs) {
-                    let .Some(ta) = norm_type_args_suffix(mut cs, g.types, slot_lineages, sem, targs, mut ty_memo, mut caches) else {
+                    let .Some(ta) = intern_norm_type_args(mut cs, g.types, slot_lineages, targs, mut ty_memo, mut caches) else {
                         out.incomplete = true; continue
                     }
                     let disp = slot_display_name(entries, entry_at, tid, full)
-                    bump_call_count(mut out.slot_calls, "${tid.hi}:${tid.lo}$ta", off, disp)
+                    record_call_site(
+                        mut out.slot_calls, "${tid.hi}:${tid.lo}",
+                        off, end_off, disp, move ta, mut out.has_multi_generic,
+                    )
                 }
             }
             .SelfRef if targs.len() > 0 => {
-                let .Some(ta) = norm_type_args_suffix(mut cs, g.types, slot_lineages, sem, targs, mut ty_memo, mut caches) else {
+                let .Some(ta) = intern_norm_type_args(mut cs, g.types, slot_lineages, targs, mut ty_memo, mut caches) else {
                     out.incomplete = true; continue
                 }
-                bump_call_count(mut out.slot_calls, "self$ta", off, "self")
+                record_call_site(mut out.slot_calls, "self", off, end_off, "self", move ta, mut out.has_multi_generic)
             }
             .Member if mode.track_watched_bytes => { out.incomplete = true }
             .Member { index } if targs.len() > 0 => {
-                let .Some(ta) = norm_type_args_suffix(mut cs, g.types, slot_lineages, sem, targs, mut ty_memo, mut caches) else {
+                let .Some(ta) = intern_norm_type_args(mut cs, g.types, slot_lineages, targs, mut ty_memo, mut caches) else {
                     out.incomplete = true; continue
                 }
-                bump_call_count(mut out.slot_calls, "member:$index$ta", off, "self")
+                record_call_site(mut out.slot_calls, "member:$index", off, end_off, "self", move ta, mut out.has_multi_generic)
             }
             _ => ()
         }
@@ -904,9 +1199,12 @@ priv fn verify_changed_local_defs(
     let cand_caches = CallScanCaches {}
     let cand_entry_at = Map.new<blood_core.DefId, u64>()
     let cand_by_anchor = Map.new<str, Vec<(blood_core.DefId, blood_core.DefName)>>()
+    let bytes_guard = BytesCallGuard {}
     let built_anchors = false
     let built_cand_idx = false
+    let def_idx: u64 = 0
     for ld in sem.local_digests {
+        def_idx += 1
         if reported_names.contains(ld.name) { continue }
         let cand_match: Option<(blood_core.DefId, blood_core.DefName)> = match id_by_name.get_cloned(ld.name) {
             .Some(cid) => .Some((cid, ld.name.clone()))
@@ -1017,7 +1315,8 @@ priv fn verify_changed_local_defs(
         let ch = witnesses_collect_guarded(cwi.view_of(), csl.view_of(), sem.guarded_impls)
         let need_cand_guard = (ch.cli && !hits.cli)
             || (ch.trait_name is .Some(ctn) && !(hits.trait_name is .Some(btn) && btn == ctn))
-        let (cpath, coff, cesp): (str, u64, Vec<blood.ingest.ExprSpan>) = if need_cand_guard {
+        let need_cand_spans = need_cand_guard || base_sum.has_multi_generic || !base_sum.bytes_calls.is_empty()
+        let (cpath, coff, cesp): (str, u64, Vec<blood.ingest.ExprSpan>) = if need_cand_spans {
             local_def_anchor_for(cand_read.sites, cname, ld)
         } else {
             (path.clone(), off, [])
@@ -1030,7 +1329,7 @@ priv fn verify_changed_local_defs(
             mut cand_read.cs, ccfg, cops.view_of(), cstep, cesp.view_of(), csl.view_of(),
             cand_read.entries.view_of(), cand_entry_at, sem, cand_mode, mut cand_caches,
         )?
-        cand_caches.norm_types = NormTypes {}
+        let norm = std.mem.replace(mut cand_caches.norm_types, NormTypes {})
         if need_cand_guard {
             let cand_sum_opt: Option<CoreCallSummary> = .Some(move cand_sum)
             push_new_cand_guarded_notes(hits, ch, cand_sum_opt, path, off, cpath, mut guard_by_file, mut cand_by_file)
@@ -1041,8 +1340,14 @@ priv fn verify_changed_local_defs(
             push_missing_dot_note(mut guard_by_file, path, off, "bytes-to-vec", "definition call targets could not be fully inspected; migrate manually")
             continue
         }
-        let CoreCallSummary { trait_ops: base_ops, slot_calls: base_slots, watched_bytes: base_bytes, .. } = move base_sum
-        let CoreCallSummary { trait_ops: cand_ops, slot_calls: cand_slots, watched_bytes: cand_bytes, .. } = move cand_sum
+        let CoreCallSummary {
+            trait_ops: base_ops, slot_calls: base_slots,
+            watched_bytes: base_bytes, bytes_calls: base_bcalls, ..
+        } = move base_sum
+        let CoreCallSummary {
+            trait_ops: cand_ops, slot_calls: cand_slots,
+            watched_bytes: cand_bytes, bytes_calls: cand_bcalls, ..
+        } = move cand_sum
         if track_bytes {
             let bytes_entries = (move base_bytes).into_entries()
             for (full, (bc, boff, reason)) in move bytes_entries {
@@ -1052,18 +1357,29 @@ priv fn verify_changed_local_defs(
                 }
             }
         }
-        diff_core_call_counts(
-            move base_ops, move cand_ops, path, off,
+        if !cand_bcalls.is_empty() {
+            queue_bytes_call_check(
+                move base_bcalls, move cand_bcalls, def_idx, ld.is_derived,
+                path, cpath, off, mut bytes_guard, mut guard_by_file,
+            )
+        }
+        norm.bytes_slot = match sem.bytes_id { .Some(id) => norm.defs.get_cloned(id), .None => .None }
+        norm.vec_slot = match sem.vec_id { .Some(id) => norm.defs.get_cloned(id), .None => .None }
+        diff_core_calls(
+            move base_ops, move cand_ops, mut norm, path, off,
             "for example to an inherent `std.Vec` method, another trait, or another `Self` type",
             "possible trait fallback or changed type arguments",
             mut guard_by_file,
         )
-        diff_core_call_counts(
-            move base_slots, move cand_slots, path, off,
+        diff_core_calls(
+            move base_slots, move cand_slots, mut norm, path, off,
             "for example to an inherent `std.Vec` method, another helper, or another type argument",
             "possible trait-helper fallback or changed type arguments",
             mut guard_by_file,
         )
+    }
+    if !bytes_guard.pending.is_empty() {
+        flush_pending_bytes_calls(planned, planned_at, move bytes_guard, mut guard_by_file)
     }
 }
 
@@ -1745,7 +2061,7 @@ priv fn verify_bytes_to_vec_candidate(
     // `impl`s are always verified against the baseline.
     match prepare_rewrite_read_profiled(mut env, opts.root, move program, cand_overrides, fmt, mut prof) {
         .Err(.Fatal(err)) => return .Err(err)
-        .Err(.StageRejected { observed, rendered }) => {
+        .Err(.StageRejected { observed, rendered, .. }) => {
             if reconcile_rewrite_digests(stage_prog, observed, .Verify, fmt, mut rp) is .Err(err) {
                 return .Err(err)
             }
