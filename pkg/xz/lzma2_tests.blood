@@ -306,6 +306,8 @@ test "decode option, result, and summary structs stay within the Copy size budge
     assert std.mem.size_of<Lzma2Options>() <= 64u64
     assert std.mem.size_of<UnsupportedWarnings>() <= 64u64
     assert std.mem.size_of<StreamDecoder.Summary>() <= 64u64
+    assert std.mem.size_of<StreamDecoder.SinkFailure<Error>>() <= 64u64
+    assert std.mem.size_of<StreamDecoder.SinkEvent>() <= 64u64
 }
 
 test "raw decode dictionary cap checks the effective rounded dictionary" {
@@ -472,6 +474,7 @@ test "range direct bits batching matches the scalar range ceiling" {
         end: 6u64,
         overrun: false,
         corrupt: false,
+        lookahead: .None,
     }
     let bits: u64 = rc_direct_bits(src, mut rc, 24u64)
     assert bits == 0x123_456u64
@@ -528,6 +531,7 @@ test "range direct bits separates code >= range corruption from EOF truncation" 
         end: 0u64,
         overrun: false,
         corrupt: false,
+        lookahead: .None,
     }
     let _ = rc_direct_bits(src, mut bad, 1u64)
     assert bad.corrupt && !bad.overrun && bad.at == 0u64
@@ -542,6 +546,7 @@ test "range direct bits separates code >= range corruption from EOF truncation" 
         end: 0u64,
         overrun: false,
         corrupt: false,
+        lookahead: .None,
     }
     let _ = rc_direct_bits(src, mut both, 2u64)
     assert both.corrupt && !both.overrun && both.at == 0u64
@@ -555,6 +560,7 @@ test "range direct bits separates code >= range corruption from EOF truncation" 
         end: 0u64,
         overrun: false,
         corrupt: false,
+        lookahead: .None,
     }
     let _ = rc_direct_bits(src, mut eof, 1u64)
     assert !eof.corrupt && eof.overrun && eof.at == 0u64
@@ -601,4 +607,162 @@ test "effective dictionary rounding preserves the XZ sentinel and near-max bound
         .Ok(decode_lzma2_raw(stored_raw[0u64..7u64], l2_tight)?)
     } catch { e => .Err(e) }
     assert l2_tight_res is .Err(.DictionaryTooLarge)
+}
+
+priv fn lt_partial_tiny40_state() -> LzmaDecoderState fails { Error } {
+    let st: LzmaDecoderState = lzma_state_new(65_536u64)
+    lzma_state_set_props(mut st, 0x5du8)?
+    lzma_state_reset_dictionary(mut st)
+    lzma_state_reset_state(mut st)?
+    st
+}
+
+priv fn lt_tiny40_want() -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(48u64)
+    out.push_bytes(b"hello wor_(\xe3{(\xc9")
+    let i: u64 = 0u64
+    while i < 33u64 {
+        out.push(0xc9u8)
+        i += 1u64
+    }
+    out
+}
+
+test "LZMA2 partial decode isolates data_end and honors explicit lookahead" {
+    let payload: [u8; 21] = b"\x00\x34\x19\x49\xee\x8d\xe9\x17\x89\x3a\x32\x5f\xfd\x81\xe0\x1e\x0f\xea\xb8\x00\x00"
+    let want: Vec<u8> = lt_tiny40_want()
+    let src: Vec<u8> = Vec.new<u8>()
+    src.push_bytes(payload)
+    src.push(0xffu8)
+    src.push(0xffu8)
+
+    let st_pub: LzmaDecoderState = lt_partial_tiny40_state()?
+    let out_pub: Vec<u8> = Vec.new<u8>()
+    let p_pub: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+        mut st_pub, src.view_of(), 0u64, 21u64, 48u64, .None, mut out_pub)
+    assert p_pub.result.written == 15u64 && !p_pub.result.exact && p_pub.consumed == 21u64
+    assert std.bytes.eq(out_pub.view_of(), want.view_of()[0u64..15u64])
+
+    // None -> isolated 15-byte prefix; Some(0) uses the explicit peek byte, ignores sentinels.
+    let looks: [Option<u8>; 2] = [.None, .Some { value: 0u8 }]
+    let sizes: [u64; 2] = [15u64, 48u64]
+    let used: [u64; 2] = [21u64, 22u64]
+    let i: u64 = 0u64
+    while i < 2u64 {
+        let st: LzmaDecoderState = lt_partial_tiny40_state()?
+        let out: Vec<u8> = Vec.new<u8>()
+        let p: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+            mut st, src.view_of(), 0u64, 21u64, 48u64, looks[i], mut out)
+        assert p.result.written == sizes[i] && !p.result.exact && p.consumed == used[i]
+        assert std.bytes.eq(out.view_of(), want.view_of()[0u64..sizes[i]])
+        i += 1u64
+    }
+
+    // Zero max_unpack is a no-op: no output, no state/probability advance, no lookahead use.
+    let st_z: LzmaDecoderState = lt_partial_tiny40_state()?
+    let out_z: Vec<u8> = [9u8]
+    let p_z: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+        mut st_z, src.view_of(), 0u64, 21u64, 0u64, .Some { value: 0x55u8 }, mut out_z)
+    assert p_z.consumed == 0u64 && p_z.result.written == 0u64
+    assert !p_z.result.corrupt && !p_z.result.exact && out_z.len() == 1u64 && out_z[0u64] == 9u8
+    let out_z1: Vec<u8> = Vec.new<u8>()
+    let p_z1: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+        mut st_z, src.view_of(), 0u64, 21u64, 48u64, .Some { value: 0u8 }, mut out_z1)
+    assert p_z1.consumed == 22u64 && out_z1.len() == 48u64
+    assert std.bytes.eq(out_z1.view_of(), want.view_of())
+
+    let st_cap: LzmaDecoderState = lt_partial_tiny40_state()?
+    let out_cap: Vec<u8> = Vec.new<u8>()
+    let p_cap: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+        mut st_cap, src.view_of(), 0u64, 21u64, 10u64, .Some { value: 0u8 }, mut out_cap)
+    assert p_cap.result.written <= 10u64 && out_cap.len() == p_cap.result.written
+    assert !p_cap.result.exact && std.bytes.eq(out_cap.view_of(), want.view_of()[0u64..p_cap.result.written])
+
+    // Valid exact decode stays exact; an unused lookahead cannot break exactness.
+    let lz: LzmaOptions = preset(0u64)?
+    lz.dict_size = 4096u64
+    let p600: Vec<u8> = lt_repeat(600u64)
+    let vp: Vec<u8> = encode_lzma2_raw(p600.view_of(), lz)?
+    let unpack: u64 = (((vp[0u64].to_u64() & 0x1fu64) << 16u64)
+        | ((vp[1u64].to_u64() << 8u64) | vp[2u64].to_u64())) + 1u64
+    let csize: u64 = ((vp[3u64].to_u64() << 8u64) | vp[4u64].to_u64()) + 1u64
+    let cend: u64 = 6u64 + csize
+    assert vp[0u64] >= 0xe0u8 && vp[cend] == 0u8 && unpack == 600u64
+    let st_v: LzmaDecoderState = lzma_state_new(4096u64)
+    lzma_state_set_props(mut st_v, vp[5u64])?
+    lzma_state_reset_dictionary(mut st_v)
+    lzma_state_reset_state(mut st_v)?
+    let out_v: Vec<u8> = Vec.new<u8>()
+    let p_v: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+        mut st_v, vp.view_of(), 6u64, cend, unpack, .Some { value: 0xaau8 }, mut out_v)
+    assert p_v.result.written == unpack
+    assert p_v.result.exact
+    assert p_v.consumed == csize
+    assert std.bytes.eq(out_v.view_of(), p600.view_of())
+}
+
+test "LZMA2 partial decode handles short prefixes, bad first bytes, and span isolation" {
+    let sentinels: [u8; 2] = [0x00u8, 0xffu8]
+    let si: u64 = 0u64
+    while si < 2u64 {
+        let sentinel: u8 = sentinels[si]
+        let k: u64 = 0u64
+        while k <= 5u64 {
+            let buf: Vec<u8> = Vec.new<u8>()
+            buf.push(0xaau8)
+            let j: u64 = 0u64
+            while j < k {
+                buf.push(0u8)
+                j += 1u64
+            }
+            let after: u64 = 0u64
+            while after < 4u64 {
+                buf.push(sentinel)
+                after += 1u64
+            }
+            let st: LzmaDecoderState = lt_partial_tiny40_state()?
+            let out: Vec<u8> = Vec.new<u8>()
+            let p: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+                mut st, buf.view_of(), 1u64, 1u64 + k, 48u64, .None, mut out)
+            assert out.len() == p.result.written && !p.result.corrupt
+            if k < 5u64 {
+                assert p.consumed == k && !p.result.exact && p.result.written == 0u64
+                if k > 0u64 {
+                    let st_la: LzmaDecoderState = lt_partial_tiny40_state()?
+                    let out_la: Vec<u8> = Vec.new<u8>()
+                    let p_la: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+                        mut st_la, buf.view_of(), 1u64, 1u64 + k, 48u64, .Some { value: 0x55u8 }, mut out_la)
+                    assert p_la.consumed == k && !p_la.result.corrupt && !p_la.result.exact
+                    assert p_la.result.written == 0u64 && out_la.len() == 0u64
+                }
+            } else {
+                assert p.consumed == 5u64 && !p.result.exact
+            }
+            k += 1u64
+        }
+        let bad_k: u64 = 1u64
+        while bad_k <= 5u64 {
+            let buf: Vec<u8> = Vec.new<u8>()
+            buf.push(0xaau8)
+            buf.push(1u8)
+            let j: u64 = 1u64
+            while j < bad_k {
+                buf.push(0u8)
+                j += 1u64
+            }
+            let after: u64 = 0u64
+            while after < 4u64 {
+                buf.push(sentinel)
+                after += 1u64
+            }
+            let st: LzmaDecoderState = lt_partial_tiny40_state()?
+            let out: Vec<u8> = Vec.new<u8>()
+            let p: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
+                mut st, buf.view_of(), 1u64, 1u64 + bad_k, 48u64, .Some { value: 0x55u8 }, mut out)
+            assert p.consumed == 0u64 && p.result.corrupt && p.result.written == 0u64
+            assert out.len() == 0u64
+            bad_k += 1u64
+        }
+        si += 1u64
+    }
 }
