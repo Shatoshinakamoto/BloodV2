@@ -1,0 +1,739 @@
+/// Tests for `View.flex` weighted grow/shrink layout and `Decl.flex` lifecycle.
+namespace ui.engine
+
+priv fn test_flex_count(d: Decl) -> u64 { d.flex_count }
+priv fn test_flex_vec_len(d: Decl) -> u64 { d.flex.len() }
+priv fn test_flex_cap(d: Decl) -> u64 { d.flex_cap }
+priv fn test_has_flex(d: Decl) -> bool { has_flex(d) }
+priv fn test_flex_of(d: Decl, i: u64) -> Option<(f32, f32)> {
+    if flex_of(d, i) is .Some(f) { .Some((f.grow, f.shrink)) } else { .None }
+}
+priv fn test_set_flex(mut d: Decl, node: u32, grow: f32, shrink: f32) -> bool {
+    set_flex(mut d, node, grow, shrink)
+}
+
+namespace ui
+
+priv fn test_flex_style_sig(d: ui.engine.Decl) -> u64 { decl_style_sig(d) }
+
+namespace ui.flex_tests
+
+priv fn place_view(v: ui.View<u64>, vw: f32, vh: f32) -> ui.engine.Laid {
+    let laid = ui.engine.Laid.new(v.decl.len())
+    ui.engine.place(v.decl, vw, vh, ui.OutlineText {}, mut laid)
+    laid
+}
+
+priv fn assert_xw(laid: ui.engine.Laid, i: u64, x: f32, w: f32) needs { std.test.Asserts } {
+    assert laid.target[i].x == x && laid.target[i].w == w
+}
+
+priv fn assert_yh(laid: ui.engine.Laid, i: u64, y: f32, h: f32) needs { std.test.Asserts } {
+    assert laid.target[i].y == y && laid.target[i].h == h
+}
+
+priv fn assert_near(a: f32, b: f32, eps: f32) needs { std.test.Asserts } {
+    assert std.f32.is_finite(a) && std.f32.abs(a - b) <= eps
+}
+
+priv fn assert_all_finite(laid: ui.engine.Laid) needs { std.test.Asserts } {
+    for i in 0u64..laid.target.len() {
+        let r = laid.target[i]
+        assert std.f32.is_finite(r.x) && std.f32.is_finite(r.y)
+        assert std.f32.is_finite(r.w) && std.f32.is_finite(r.h)
+        assert r.w >= 0.0 && r.h >= 0.0
+    }
+}
+
+@derive(Copy)
+priv struct WrapText { advance: f32 }
+
+impl ui.engine.TextSystem for WrapText {
+    fn line(
+        t: WrapText, _f: ui.Font, _b: Vec<u8>, _at: u32, _len: u32,
+    ) -> ui.engine.GlyphMetrics {
+        ui.engine.GlyphMetrics { w: t.advance, h: 16.0, base: 12.0 }
+    }
+    fn wrap(
+        _t: WrapText, _f: ui.Font, _b: Vec<u8>, _at: u32, _len: u32, width: f32,
+    ) -> ui.engine.GlyphMetrics {
+        ui.engine.GlyphMetrics { w: width, h: 32.0, base: 12.0 }
+    }
+    fn empty(_t: WrapText, _f: ui.Font) -> ui.engine.GlyphMetrics {
+        ui.engine.GlyphMetrics { w: 0.0, h: 16.0, base: 12.0 }
+    }
+}
+
+test "flex Row weighted grow: ratios, Fixed+Fill, Hug grow, and zero-grow Justify" {
+    let v = ui.View.new<u64>(16, 300.0, 60.0)
+    // 2:1 split with explicit weights.
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("a", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(2.0, 1.0)
+        v.rect("b", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(1.0, 1.0)
+    }
+    let l = place_view(v, 300.0, 60.0)
+    assert_xw(l, 1, 0.0, 200.0)
+    assert_xw(l, 2, 200.0, 100.0)
+
+    // 1:2:1 with gap; unset Fill sibling defaults to (1, 1).
+    v.begin()
+    v.row("root", ui.Box { gap: 10.0 }) { mut v =>
+        v.rect("a", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.rect("b", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(2.0, 1.0)
+        v.rect("c", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(1.0, 1.0)
+    }
+    let l2 = place_view(v, 220.0, 60.0)
+    assert_xw(l2, 1, 0.0, 50.0)
+    assert_xw(l2, 2, 60.0, 100.0)
+    assert_xw(l2, 3, 170.0, 50.0)
+
+    // Fixed + Fill (unset Fixed stays fixed; Fill shares remainder 3:1).
+    v.begin()
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("fix", ui.Box { w: .Fixed(100.0), h: .Fixed(10.0) })
+        v.rect("a", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(3.0, 1.0)
+        v.rect("b", ui.Box { w: .Fill, h: .Fixed(10.0) })
+    }
+    let l3 = place_view(v, 300.0, 60.0)
+    assert_xw(l3, 1, 0.0, 100.0)
+    assert_xw(l3, 2, 100.0, 150.0)
+    assert_xw(l3, 3, 250.0, 50.0)
+
+    // Hug with grow > 0 takes excess beyond its natural basis.
+    v.begin()
+    v.row("root", ui.Box {}) { mut v =>
+        v.row("hug", ui.Box { w: .Hug }) { mut v =>
+            v.rect("in", ui.Box { w: .Fixed(40.0), h: .Fixed(10.0) })
+        }
+        v.flex(1.0, 1.0)
+        v.rect("fix", ui.Box { w: .Fixed(100.0), h: .Fixed(10.0) })
+    }
+    let l4 = place_view(v, 200.0, 60.0)
+    assert_xw(l4, 1, 0.0, 100.0)
+    assert_xw(l4, 3, 100.0, 100.0)
+
+    // All-zero grow leaves leftover space for Justify.
+    v.begin()
+    v.row("root", ui.Box { justify: .Center }) { mut v =>
+        v.rect("a", ui.Box { w: .Fixed(40.0), h: .Fixed(10.0) })
+        v.flex(0.0, 0.0)
+        v.rect("b", ui.Box { w: .Fixed(60.0), h: .Fixed(10.0) })
+        v.flex(0.0, 0.0)
+    }
+    let l5 = place_view(v, 200.0, 60.0)
+    assert_xw(l5, 1, 50.0, 40.0)
+    assert_xw(l5, 2, 90.0, 60.0)
+}
+
+test "flex Row scaled shrink: proportional, no-shrink Hug, Fixed, Fill(0,0), overflow" {
+    let v = ui.View.new<u64>(16, 200.0, 60.0)
+    // 300 vs 100 with equal shrink: 1 shrinks proportionally (150 vs 50 in 200 pt).
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("a", ui.Box { w: .Fixed(300.0), h: .Fixed(10.0) })
+        v.flex(0.0, 1.0)
+        v.rect("b", ui.Box { w: .Fixed(100.0), h: .Fixed(10.0) })
+        v.flex(0.0, 1.0)
+    }
+    let l = place_view(v, 200.0, 60.0)
+    assert_xw(l, 1, 0.0, 150.0)
+    assert_xw(l, 2, 150.0, 50.0)
+
+    // Hug with flex(0, 0) never shrinks; unset Hug sibling defaults to shrink 1.
+    v.begin()
+    v.row("root", ui.Box {}) { mut v =>
+        v.row("keep", ui.Box { w: .Hug }) { mut v =>
+            v.rect("k", ui.Box { w: .Fixed(80.0), h: .Fixed(10.0) })
+        }
+        v.flex(0.0, 0.0)
+        v.row("give", ui.Box { w: .Hug }) { mut v =>
+            v.rect("g", ui.Box { w: .Fixed(80.0), h: .Fixed(10.0) })
+        }
+    }
+    let l2 = place_view(v, 120.0, 60.0)
+    assert_xw(l2, 1, 0.0, 80.0)
+    assert_xw(l2, 3, 80.0, 40.0)
+
+    // Shrinkable Fixed(200) in 150 pt row.
+    v.begin()
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("a", ui.Box { w: .Fixed(200.0), h: .Fixed(10.0) })
+        v.flex(0.0, 1.0)
+    }
+    let l3 = place_view(v, 150.0, 60.0)
+    assert_xw(l3, 1, 0.0, 150.0)
+
+    // Fill with explicit flex(0, 0) stays at basis 0 while unset Fill takes all space.
+    v.begin()
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("zero", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(0.0, 0.0)
+        v.rect("fill", ui.Box { w: .Fill, h: .Fixed(10.0) })
+    }
+    let l4 = place_view(v, 180.0, 60.0)
+    assert_xw(l4, 1, 0.0, 0.0)
+    assert_xw(l4, 2, 0.0, 180.0)
+
+    // All-zero shrink overflows without shrinking or going negative.
+    v.begin()
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("a", ui.Box { w: .Fixed(120.0), h: .Fixed(10.0) })
+        v.flex(0.0, 0.0)
+        v.rect("b", ui.Box { w: .Fixed(120.0), h: .Fixed(10.0) })
+    }
+    let l5 = place_view(v, 100.0, 60.0)
+    assert_xw(l5, 1, 0.0, 120.0)
+    assert_xw(l5, 2, 120.0, 120.0)
+}
+
+test "flex Col weighted grow and shrink: default Hug, bounds, and Justify" {
+    let v = ui.View.new<u64>(16, 100.0, 300.0)
+    // 1:3 vertical grow with gap.
+    v.col("root", ui.Box { h: .Fill, gap: 20.0 }) { mut v =>
+        v.rect("a", ui.Box { h: .Fill })
+        v.flex(1.0, 1.0)
+        v.rect("b", ui.Box { h: .Fill })
+        v.flex(3.0, 1.0)
+    }
+    let l = place_view(v, 100.0, 220.0)
+    assert_yh(l, 1, 0.0, 50.0)
+    assert_yh(l, 2, 70.0, 150.0)
+
+    // Default Hug in Col does not shrink; opted-in Hug and Fixed do.
+    v.begin()
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        v.col("stay", ui.Box { h: .Hug }) { mut v =>
+            v.rect("s", ui.Box { h: .Fixed(60.0) })
+        }
+        v.col("opt", ui.Box { h: .Hug }) { mut v =>
+            v.rect("o", ui.Box { h: .Fixed(100.0) })
+        }
+        v.flex(0.0, 1.0)
+        v.rect("fix", ui.Box { h: .Fixed(100.0) })
+        v.flex(0.0, 1.0)
+    }
+    let l2 = place_view(v, 100.0, 160.0)
+    assert_yh(l2, 1, 0.0, 60.0)
+    assert_yh(l2, 3, 60.0, 50.0)
+    assert_yh(l2, 5, 110.0, 50.0)
+
+    // max_h saturation leaves space for Justify.End; min_h stops shrink.
+    v.begin()
+    v.col("root", ui.Box { h: .Fill, justify: .End }) { mut v =>
+        v.rect("a", ui.Box { h: .Fill, max_h: 40.0 })
+        v.flex(2.0, 1.0)
+        v.rect("b", ui.Box { h: .Fill, max_h: 60.0 })
+        v.flex(1.0, 1.0)
+    }
+    let l3 = place_view(v, 100.0, 200.0)
+    assert_yh(l3, 1, 100.0, 40.0)
+    assert_yh(l3, 2, 140.0, 60.0)
+
+    v.begin()
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        v.rect("a", ui.Box { h: .Fixed(100.0), min_h: 70.0 })
+        v.flex(0.0, 1.0)
+        v.rect("b", ui.Box { h: .Fixed(100.0), min_h: 60.0 })
+        v.flex(0.0, 1.0)
+    }
+    let l4 = place_view(v, 100.0, 80.0)
+    assert_yh(l4, 1, 0.0, 70.0)
+    assert_yh(l4, 2, 70.0, 60.0)
+}
+
+test "flex bounds: min/max grow, max_w during shrink, min > max, and order independence" {
+    let v = ui.View.new<u64>(16, 300.0, 60.0)
+    // Fill with basis 0, min_w 100, grow 1 vs Fill grow 1 in 160 pt -> 100 and 60.
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("a", ui.Box { w: .Fill, min_w: 100.0, h: .Fixed(10.0) })
+        v.flex(1.0, 1.0)
+        v.rect("b", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(1.0, 1.0)
+    }
+    let l = place_view(v, 160.0, 60.0)
+    assert_xw(l, 1, 0.0, 100.0)
+    assert_xw(l, 2, 100.0, 60.0)
+
+    // basis 200 with max_w 100 freezes at 100 until 200 - t*200 < 100.
+    v.begin()
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("a", ui.Box { w: .Fixed(200.0), max_w: 100.0, h: .Fixed(10.0) })
+        v.flex(0.0, 1.0)
+        v.rect("b", ui.Box { w: .Fixed(200.0), h: .Fixed(10.0) })
+        v.flex(0.0, 1.0)
+    }
+    let l2 = place_view(v, 250.0, 60.0)
+    assert_xw(l2, 1, 0.0, 100.0)
+    assert_xw(l2, 2, 100.0, 150.0)
+    let l3 = place_view(v, 100.0, 60.0)
+    assert_xw(l3, 1, 0.0, 50.0)
+    assert_xw(l3, 2, 50.0, 50.0)
+
+    // min > max: min wins.
+    v.begin()
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("a", ui.Box { w: .Fill, min_w: 90.0, max_w: 40.0, h: .Fixed(10.0) })
+        v.flex(2.0, 1.0)
+        v.rect("b", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(1.0, 1.0)
+    }
+    let l4 = place_view(v, 200.0, 60.0)
+    assert_xw(l4, 1, 0.0, 90.0)
+    assert_xw(l4, 2, 90.0, 110.0)
+
+    // Order independence under mixed weights and clamps.
+    v.begin()
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("a", ui.Box { w: .Fill, max_w: 50.0, h: .Fixed(10.0) })
+        v.flex(3.0, 1.0)
+        v.rect("b", ui.Box { w: .Fill, min_w: 80.0, h: .Fixed(10.0) })
+        v.flex(1.0, 1.0)
+        v.rect("c", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(2.0, 1.0)
+    }
+    let fwd = place_view(v, 200.0, 60.0)
+    v.begin()
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("c", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(2.0, 1.0)
+        v.rect("b", ui.Box { w: .Fill, min_w: 80.0, h: .Fixed(10.0) })
+        v.flex(1.0, 1.0)
+        v.rect("a", ui.Box { w: .Fill, max_w: 50.0, h: .Fixed(10.0) })
+        v.flex(3.0, 1.0)
+    }
+    let rev = place_view(v, 200.0, 60.0)
+    assert fwd.target[1].w == 50.0 && rev.target[3].w == 50.0
+    assert fwd.target[2].w == 80.0 && rev.target[2].w == 80.0
+    assert fwd.target[3].w == 70.0 && rev.target[1].w == 70.0
+}
+
+test "flex interacts cleanly with positive/negative margin_x and RTL" {
+    let v = ui.View.new<u64>(16, 200.0, 60.0)
+    // Positive margins reduce target: 200 - (10 + 10) = 180 -> 120 and 60.
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("a", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.margin_x(10.0, 0.0)
+        v.flex(2.0, 1.0)
+        v.rect("b", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.margin_x(0.0, 10.0)
+        v.flex(1.0, 1.0)
+    }
+    let l = place_view(v, 200.0, 60.0)
+    assert_xw(l, 1, 10.0, 120.0)
+    assert_xw(l, 2, 130.0, 60.0)
+
+    // Negative margin adds room: 100 - (-20) = 120 -> 80 and 40.
+    v.begin()
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("a", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(2.0, 1.0)
+        v.rect("b", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.margin_x(-20.0, 0.0)
+        v.flex(1.0, 1.0)
+    }
+    let l2 = place_view(v, 100.0, 60.0)
+    assert_xw(l2, 1, 0.0, 80.0)
+    assert_xw(l2, 2, 60.0, 40.0)
+
+    // RTL mirrors the solved Row with logical start/end margins.
+    v.begin()
+    let rtl = v.style(ui.Style { direction: .RightToLeft })
+    v.row("root", ui.Box { style: rtl }) { mut v =>
+        v.rect("a", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.margin_x(10.0, 0.0)
+        v.flex(2.0, 1.0)
+        v.rect("b", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.margin_x(0.0, 10.0)
+        v.flex(1.0, 1.0)
+    }
+    let l3 = place_view(v, 200.0, 60.0)
+    assert_xw(l3, 1, 70.0, 120.0)
+    assert_xw(l3, 2, 10.0, 60.0)
+}
+
+test "flex avoids 1-ULP spurious text wrap in Hug Row without inflating zero or unequal Fill" {
+    let v = ui.View.new<u64>(16, 200.0, 200.0)
+    let cases = [(63.672000885f32, 4.0f32), (63.8999977f32, 4.0f32), (60.2f32, 8.0f32)]
+    for (adv, m) in cases {
+        let ts = WrapText { advance: adv }
+        let modes = [(ui.Sizing.Hug, 0.0f32), (ui.Sizing.Hug, 1.0f32), (ui.Sizing.Fill, 2.0f32)]
+        for (cw, g) in modes {
+            v.begin()
+            v.col("root", ui.Box {}) { mut v =>
+                v.row("hug", ui.Box { w: .Hug }) { mut v =>
+                    v.text_box("t", "open file", cw, .Hug, ui.StyleId.none())
+                    v.margin_x(m, m)
+                    v.flex(g, 1.0)
+                }
+            }
+            let l = ui.engine.Laid.new(4)
+            ui.engine.place(v.decl, 200.0, 200.0, ts, mut l)
+            assert l.nat[2].h == 16.0 && l.probes[2] == 1u8
+        }
+    }
+
+    // Fill with flex(0, 0) in an unnarrowed Hug Row stays 0; unequal 2:1 Fill splits 60/30.
+    let ts = WrapText { advance: 45.0 }
+    v.begin()
+    v.col("root", ui.Box {}) { mut v =>
+        v.row("hug", ui.Box { w: .Hug }) { mut v =>
+            v.text_box("z", "open", .Fill, .Hug, ui.StyleId.none())
+            v.flex(0.0, 0.0)
+        }
+    }
+    let lz = ui.engine.Laid.new(4)
+    ui.engine.place(v.decl, 200.0, 200.0, ts, mut lz)
+    assert lz.target[2].w == 0.0
+
+    v.begin()
+    v.col("root", ui.Box {}) { mut v =>
+        v.row("hug", ui.Box { w: .Hug }) { mut v =>
+            v.text_box("a", "open", .Fill, .Hug, ui.StyleId.none())
+            v.flex(2.0, 1.0)
+            v.text_box("b", "open", .Fill, .Hug, ui.StyleId.none())
+            v.flex(1.0, 1.0)
+        }
+    }
+    let lu = ui.engine.Laid.new(8)
+    ui.engine.place(v.decl, 200.0, 200.0, ts, mut lu)
+    assert_xw(lu, 2, 0.0, 60.0)
+    assert_xw(lu, 3, 60.0, 30.0)
+}
+
+test "flex sanitization, extremes, last-wins, guards, and ignored containers" {
+    let v = ui.View.new<u64>(16, 100.0, 100.0)
+    // Empty scope and out-of-range set_flex are no-ops.
+    v.flex(2.0, 1.0)
+    assert !ui.engine.test_set_flex(mut v.decl, 99u32, 1.0, 1.0)
+    assert !ui.engine.test_has_flex(v.decl)
+    assert ui.engine.test_flex_vec_len(v.decl) == 0u64
+
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("a", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(std.f32.NAN, std.f32.INFINITY)
+        let .Some((g0, s0)) = ui.engine.test_flex_of(v.decl, 1u64) else { assert false; return }
+        assert g0.to_bits() == 0u32 && s0.to_bits() == 0u32
+        v.flex(std.f32.NEG_INFINITY, -5.0)
+        v.flex(-0.0, 2.0e35)
+        let .Some((g1, s1)) = ui.engine.test_flex_of(v.decl, 1u64) else { assert false; return }
+        assert g1.to_bits() == 0u32 && s1 == ui.MAX_LAYOUT_F32
+        // Last call wins; repeating the same value reports unchanged.
+        v.flex(3.0, 0.0)
+        assert !ui.engine.test_set_flex(mut v.decl, 1u32, 3.0, -0.0)
+        assert ui.engine.test_flex_count(v.decl) == 1u64
+        // Overlay child stays in parent flow.
+        let ov = v.style(ui.Style { overlay: true })
+        v.rect("ov", ui.Box { style: ov, w: .Fill, h: .Fixed(10.0) })
+        v.flex(1.0, 0.0)
+    }
+    // Root node flex is stored and ignored by layout.
+    v.flex(0.0, 0.0)
+    let l = place_view(v, 100.0, 100.0)
+    assert_xw(l, 0, 0.0, 100.0)
+    assert_xw(l, 1, 0.0, 75.0)
+    assert_xw(l, 2, 75.0, 25.0)
+
+    // Probe mode is a no-op.
+    v.begin()
+    v.is_probe = true
+    v.rect("p", ui.Box { w: .Fill, h: .Fixed(10.0) })
+    v.flex(2.0, 1.0)
+    assert !ui.engine.test_has_flex(v.decl)
+
+    // Extreme weights: 1e30 vs 1e-30 (unbounded, capped, and shrink) and equal 1e-30.
+    v.begin()
+    v.col("root", ui.Box {}) { mut v =>
+        v.row("r1", ui.Box {}) { mut v =>
+            v.rect("a", ui.Box { w: .Fill, h: .Fixed(10.0) })
+            v.flex(1.0e30, 1.0)
+            v.rect("b", ui.Box { w: .Fill, h: .Fixed(10.0) })
+            v.flex(1.0e-30, 1.0)
+        }
+        v.row("r2", ui.Box {}) { mut v =>
+            v.rect("c", ui.Box { w: .Fill, max_w: 40.0, h: .Fixed(10.0) })
+            v.flex(1.0e30, 1.0)
+            v.rect("d", ui.Box { w: .Fill, h: .Fixed(10.0) })
+            v.flex(1.0e-30, 1.0)
+        }
+        v.row("r3", ui.Box {}) { mut v =>
+            v.rect("e", ui.Box { w: .Fill, h: .Fixed(10.0) })
+            v.flex(1.0e-30, 1.0)
+            v.rect("f", ui.Box { w: .Fill, h: .Fixed(10.0) })
+            v.flex(1.0e-30, 1.0)
+        }
+        v.row("r4", ui.Box {}) { mut v =>
+            v.rect("g", ui.Box { w: .Fixed(100.0), min_w: 60.0, h: .Fixed(10.0) })
+            v.flex(0.0, 1.0e30)
+            v.rect("h", ui.Box { w: .Fixed(100.0), h: .Fixed(10.0) })
+            v.flex(0.0, 1.0e-30)
+        }
+    }
+    let lx = place_view(v, 100.0, 100.0)
+    assert_all_finite(lx)
+    assert_near(lx.target[2].w, 100.0, 1.0e-4)
+    assert_near(lx.target[3].w, 0.0, 1.0e-4)
+    assert_near(lx.target[5].w, 40.0, 1.0e-4)
+    assert_near(lx.target[6].w, 60.0, 1.0e-4)
+    assert_near(lx.target[8].w, 50.0, 1.0e-4)
+    assert_near(lx.target[9].w, 50.0, 1.0e-4)
+    assert_near(lx.target[11].w, 60.0, 1.0e-4)
+    assert_near(lx.target[12].w, 40.0, 1.0e-4)
+
+    // Stack, Grid, and Scroll ignore View.flex on direct children.
+    v.begin()
+    v.stack("root", ui.Box {}) { mut v =>
+        v.rect("a", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(0.0, 0.0)
+    }
+    assert_xw(place_view(v, 100.0, 40.0), 1, 0.0, 100.0)
+
+    v.begin()
+    v.grid("root", ui.Box {}, [ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0)]) { mut v =>
+        v.rect("a", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(3.0, 0.0)
+        v.rect("b", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.flex(0.0, 0.0)
+    }
+    let lg = place_view(v, 100.0, 40.0)
+    assert_xw(lg, 1, 0.0, 50.0)
+    assert_xw(lg, 2, 50.0, 50.0)
+
+    v.begin()
+    v.scroll("root", ui.Box { h: .Fill }) { mut v =>
+        v.rect("a", ui.Box { h: .Fill })
+        v.flex(3.0, 0.0)
+        v.rect("b", ui.Box { h: .Fill })
+        v.flex(1.0, 0.0)
+    }
+    let ls = place_view(v, 100.0, 100.0)
+    assert_yh(ls, 1, 0.0, 50.0)
+    assert_yh(ls, 2, 50.0, 50.0)
+}
+
+priv fn nest_cols_with_flex(mut v: ui.View<u64>, i: u64, depth: u64) -> u64 {
+    let g = v.open_col_ix(i, ui.Box {})
+    if i + 1u64 < depth {
+        let after_first = nest_cols_with_flex(mut v, i + 1u64, depth)
+        v.end(move g)
+        v.flex(1.0, 0.0)
+        after_first
+    } else {
+        v.end(move g)
+        v.flex(1.0, 0.0)
+        std.perf.heap_allocs()
+    }
+}
+
+test "flex nested reverse-order close is linear and allocates once" {
+    let depth: u64 = 128u64
+    let v = ui.View.new<u64>(depth, 400.0, 400.0)
+    let after_first = nest_cols_with_flex(mut v, 0u64, depth)
+    assert std.perf.heap_allocs() == after_first
+    assert ui.engine.test_flex_count(v.decl) == depth
+    for i in 0u64..depth {
+        assert ui.engine.test_flex_of(v.decl, i) == .Some((1.0, 0.0))
+    }
+}
+
+@derive(Copy)
+priv struct MemoApp {
+    lead_w: f32 = 20.0
+    extra_lead: bool = false
+    stamp: u64 = 1u64
+    box_w: f32 = 90.0
+    trailing_grow: f32 = 0.0
+}
+
+priv fn memo_draw(s: MemoApp, mut v: ui.View<u64>) {
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("lead", ui.Box { w: .Fixed(s.lead_w), h: .Fixed(20.0) })
+        if s.extra_lead { v.rect("pad", ui.Box { w: .Fixed(10.0), h: .Fixed(20.0) }) }
+        if v.begin_memo("box", s.stamp) is .Some(g) {
+            v.row("m", ui.Box { w: .Fixed(s.box_w), h: .Fixed(20.0) }) { mut v =>
+                v.rect("a", ui.Box { w: .Fill, h: .Fixed(8.0) })
+                v.flex(2.0, 1.0)
+                v.rect("b", ui.Box { w: .Fill, h: .Fixed(8.0) })
+                v.flex(1.0, 1.0)
+                for i in 0u64..6u64 {
+                    v.row_ix(i, ui.Box { w: .Fixed(0.0), h: .Fixed(8.0) }) { mut _v => }
+                }
+            }
+            v.end_memo(move g)
+        }
+        if s.trailing_grow > 0.0 { v.flex(s.trailing_grow, 0.0) }
+    }
+}
+
+priv fn noop_on<S>(mut _s: S, move _m: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> { cmds }
+
+test "flex memo: replay, node-offset shift, MemoLayout reuse, and invalidation" {
+    let app = MemoApp {}
+    let w = ui.Scene.open<u64>(64u64, 300.0, 200.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_outline_with(app, mut sh, ui.OutlineText {}, memo_draw)
+    assert w.slab.v.memo.entries[0].has_extras
+    assert_xw(w.slab.laid, 3, 20.0, 60.0)
+    assert_xw(w.slab.laid, 4, 80.0, 30.0)
+
+    // Exact-1/64 shift + inserted sibling shifts node indices and reuses MemoLayout.
+    app.lead_w = 30.0
+    app.extra_lead = true
+    ui.dispatch_with(mut w, mut app, 1u64, memo_draw, noop_on)
+    let _ = w.step_outline_with(app, mut sh, ui.OutlineText {}, memo_draw)
+    assert ui.engine.test_flex_count(w.slab.v.decl) == 2u64
+    assert_xw(w.slab.laid, 4, 40.0, 60.0)
+    assert_xw(w.slab.laid, 5, 100.0, 30.0)
+    assert w.slab.v.memo.entries[0].layout.shifts >= 1u64
+
+    // Non-dyadic 2:1 split of 100 disables exact_x and matches fresh layout bit-for-bit.
+    app.stamp = 2u64
+    app.box_w = 100.0
+    ui.dispatch_with(mut w, mut app, 2u64, memo_draw, noop_on)
+    let _ = w.step_outline_with(app, mut sh, ui.OutlineText {}, memo_draw)
+    assert !w.slab.v.memo.entries[0].layout.exact_x
+    app.lead_w = 40.0
+    ui.dispatch_with(mut w, mut app, 3u64, memo_draw, noop_on)
+    let _ = w.step_outline_with(app, mut sh, ui.OutlineText {}, memo_draw)
+    let ref_laid = place_view(w.slab.v, 300.0, 200.0)
+    assert w.slab.laid.target[5].x.to_bits() == ref_laid.target[5].x.to_bits()
+    assert w.slab.laid.target[5].w.to_bits() == ref_laid.target[5].w.to_bits()
+
+    // Trailing flex after memo replay grows the replayed root to fill the 300 pt row.
+    app.trailing_grow = 1.0
+    ui.dispatch_with(mut w, mut app, 4u64, memo_draw, noop_on)
+    let _ = w.step_outline_with(app, mut sh, ui.OutlineText {}, memo_draw)
+    assert_xw(w.slab.laid, 3, 50.0, 250.0)
+
+    // Calling flex (even unchanged) on an outer node inside begin_memo cancels recording.
+    let v = ui.View.new<u64>(16, 100.0, 100.0)
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("outer", ui.Box { w: .Fixed(20.0), h: .Fixed(10.0) })
+        v.flex(1.0, 0.0)
+        if v.begin_memo("m", 1u64) is .Some(g) {
+            v.flex(1.0, 0.0)
+            v.rect("in", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0) })
+            v.end_memo(move g)
+        }
+    }
+    assert !v.memo.entries[0].ready
+}
+
+@derive(Copy)
+priv struct ParityApp { lead_h: f32 = 8.0, tail_flex: bool = false }
+
+priv fn parity_draw(s: ParityApp, mut v: ui.View<u64>) {
+    v.col("root", ui.Box { pad: ui.Insets.xy(0.3, 0.0) }) { mut v =>
+        v.rect("lead", ui.Box { w: .Fixed(20.0), h: .Fixed(s.lead_h) })
+        if v.begin_memo("row", 1u64) is .Some(g) {
+            v.row("r", ui.Box { w: .Fixed(100.3), gap: 1.0 }) { mut v =>
+                for i in 0u64..8u64 {
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(8.0) }) { mut _v => }
+                }
+            }
+            v.end_memo(move g)
+        }
+        v.row("tail", ui.Box { w: .Fixed(90.0), h: .Fixed(8.0) }) { mut v =>
+            v.rect("ta", ui.Box { w: .Fill, h: .Fixed(8.0) })
+            if s.tail_flex { v.flex(2.0, 1.0) }
+            v.rect("tb", ui.Box { w: .Fill, h: .Fixed(8.0) })
+        }
+    }
+}
+
+test "flex on unrelated sibling keeps reused MemoLayout bit-exact" {
+    let app = ParityApp {}
+    let w = ui.Scene.open<u64>(64u64, 300.0, 200.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_outline_with(app, mut sh, ui.OutlineText {}, parity_draw)
+    assert !w.slab.v.memo.entries[0].has_extras
+    let saves0 = w.slab.v.memo.entries[0].layout.saves
+    assert saves0 == 1u64
+
+    app.lead_h = 16.0
+    app.tail_flex = true
+    ui.dispatch_with(mut w, mut app, 1u64, parity_draw, noop_on)
+    let _ = w.step_outline_with(app, mut sh, ui.OutlineText {}, parity_draw)
+    // Confirm the unrelated memo layout was actually reused (no re-save, shifted on y).
+    assert w.slab.v.memo.entries[0].layout.saves == saves0
+    assert w.slab.v.memo.entries[0].layout.shifts >= 1u64
+
+    let fresh = ui.Scene.open<u64>(64u64, 300.0, 200.0)
+    fresh.prefer(.Instant)
+    let fsh = ui.FakeShell {}
+    let _ = fresh.step_outline_with(app, mut fsh, ui.OutlineText {}, parity_draw)
+    assert w.slab.laid.target.len() == fresh.slab.laid.target.len()
+    for i in 0u64..w.slab.laid.target.len() {
+        let a = w.slab.laid.target[i]
+        let b = fresh.slab.laid.target[i]
+        assert a.x.to_bits() == b.x.to_bits() && a.w.to_bits() == b.w.to_bits()
+        assert a.y.to_bits() == b.y.to_bits() && a.h.to_bits() == b.h.to_bits()
+    }
+}
+
+@derive(Copy)
+priv struct LifeApp { count: u64 = 0u64 }
+
+priv fn life_draw(s: LifeApp, mut v: ui.View<u64>) {
+    v.row("root", ui.Box {}) { mut v =>
+        for i in 0u64..s.count {
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(8.0) }) { mut _v => }
+            v.flex(1.0, 0.0)
+        }
+    }
+}
+
+test "flex lifecycle: decl_style_sig domain separation, Decl.clear, and Scene.trim" {
+    let v = ui.View.new<u64>(8, 100.0, 40.0)
+    v.row("root", ui.Box {}) { mut v =>
+        v.rect("a", ui.Box { w: .Fill, h: .Fixed(10.0) })
+    }
+    let sig_unset = ui.test_flex_style_sig(v.decl)
+    assert ui.engine.test_set_flex(mut v.decl, 1u32, 0.0, 0.0)
+    let sig_zero = ui.test_flex_style_sig(v.decl)
+    assert sig_zero != sig_unset
+    assert ui.engine.test_set_flex(mut v.decl, 1u32, 4.0, 2.0)
+    let sig_flex = ui.test_flex_style_sig(v.decl)
+    assert sig_flex != sig_zero
+
+    // Same (4, 2) at the same node via margin_x must not collide with flex.
+    let vm = ui.View.new<u64>(8, 100.0, 40.0)
+    vm.row("root", ui.Box {}) { mut v =>
+        v.rect("a", ui.Box { w: .Fill, h: .Fixed(10.0) })
+        v.margin_x(4.0, 2.0)
+    }
+    assert ui.test_flex_style_sig(vm.decl) != sig_flex
+
+    // Decl.clear resets count and length while preserving cap.
+    v.decl.clear()
+    assert ui.engine.test_flex_count(v.decl) == 0u64
+    assert ui.engine.test_flex_vec_len(v.decl) == 0u64
+
+    // Scene.trim reclaims flex backing capacity back to 0 once unused.
+    let app = LifeApp {}
+    let w = ui.Scene.open<u64>(64u64, 200.0, 100.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    assert w.step_with(app, mut sh, ui.OutlineText {}, life_draw) is .Rebuild
+    assert ui.engine.test_flex_cap(w.slab.v.decl) == 0u64
+
+    app.count = 20u64
+    ui.dispatch_with(mut w, mut app, 1u64, life_draw, noop_on)
+    assert w.step_with(app, mut sh, ui.OutlineText {}, life_draw) is .Rebuild
+    assert ui.engine.test_flex_count(w.slab.v.decl) == 20u64
+    assert ui.engine.test_flex_cap(w.slab.v.decl) >= 32u64
+
+    app.count = 0u64
+    ui.dispatch_with(mut w, mut app, 2u64, life_draw, noop_on)
+    assert w.step_with(app, mut sh, ui.OutlineText {}, life_draw) is .Rebuild
+    assert ui.engine.test_flex_count(w.slab.v.decl) == 0u64
+    w.trim()
+    assert ui.engine.test_flex_vec_len(w.slab.v.decl) == 0u64
+    assert ui.engine.test_flex_cap(w.slab.v.decl) == 0u64
+    assert ui.engine.test_flex_cap(w.draft.decl) == 0u64
+}
