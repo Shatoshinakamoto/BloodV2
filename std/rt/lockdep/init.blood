@@ -321,8 +321,8 @@ priv fn lockdep_atfork_child() {
 /// Pins the POSIX image containing `addr` for the rest of the process without calling Blood's
 /// allocator (libc's `dlopen` may allocate internally), so a later `dlclose` cannot unmap
 /// registered `pthread_atfork` or `pthread_key_create` callbacks. `std.rt` pins directly instead
-/// of calling `@__blood_pin_image` to stay self-contained for seed compilation. Returns `false`
-/// on failure (fail closed).
+/// of calling `@__blood_pin_image` to stay self-contained for seed compilation
+/// (upstream-gap #13469). Returns `false` on failure (fail closed).
 @cold
 @overflow(trap)
 priv fn posix_pin_module(addr: u64) -> bool {
