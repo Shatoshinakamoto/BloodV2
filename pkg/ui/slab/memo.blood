@@ -472,6 +472,7 @@ pub fn append_extras(src: Decl, a: MemoStart, msgs: u64, mut dst: Decl) {
     }
     let f_end = flex_end_from(src, a.nodes)
     if f_end > a.nodes {
+        // dst.flex.len() <= base: set_flex rejects ix >= d.len(); runs before append_nodes_with.
         let need = base + (f_end - a.nodes)
         let cur = dst.flex.len()
         if need > cur { dst.flex.reserve(need - cur) }

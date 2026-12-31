@@ -3056,6 +3056,8 @@ pub fn View.margin_x<Msg>(mut v: ui.View<Msg>, start: f32, end: f32) {
 /// Calling `flex` again on the same node replaces the previous pair (last call wins). Explicit
 /// `(0.0, 0.0)` stays distinct from unset and disables default grow and shrink. Negative values,
 /// `NaN`, `+-Inf`, and `-0.0` map to `0.0`; finite values clamp to `[0.0, ui.MAX_LAYOUT_F32]`.
+/// When combined with `View.spring_size` or a size morph, positive `grow` or `shrink` skips and
+/// drops the main-axis size spring (width in `Row`, height in `Col`) while keeping the cross axis.
 pub fn View.flex<Msg>(mut v: ui.View<Msg>, grow: f32, shrink: f32) {
     if v.is_probe { return }
     let .Some(node) = last_scoped_node(v) else { return }
