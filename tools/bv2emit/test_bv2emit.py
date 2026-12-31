@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -46,6 +47,9 @@ class Bv2EmitDifferentialTest(unittest.TestCase):
         self.assertIn("MMIO_UART0_BASE: usize = 0x10000000;", zig_src)
         wgsl_src = emit(self.kernel_doc, "wgsl")
         self.assertIn("fn uart_reg_offset(", wgsl_src)
+        wat_src = emit(self.kernel_doc, "wat")
+        self.assertIn('(func (export "uart_reg_offset")', wat_src)
+        self.assertEqual(wat_src.count("("), wat_src.count(")"))
 
     def test_freestanding_os_targets_compile_on_host(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -179,6 +183,28 @@ class Bv2EmitDifferentialTest(unittest.TestCase):
                         subprocess.check_output(["dotnet", "run", str(cs_f)], text=True).strip(),
                         expected,
                     )
+
+            # 9. SQL (SQLite3 in-memory live evaluation)
+            sql_src = emit(self.doc, "sql")
+            con = sqlite3.connect(":memory:")
+            try:
+                row = con.execute(sql_src).fetchone()
+                self.assertEqual(str(row[0]), expected)
+                bad_doc = json.loads(json.dumps(self.doc))
+                bad_doc["entry"]["args"][2] = -5
+                self.assertIsNone(con.execute(emit(bad_doc, "sql")).fetchone()[0])
+            finally:
+                con.close()
+
+            # 10. PowerShell (pwsh / powershell.exe live evaluation)
+            ps = shutil.which("pwsh") or shutil.which("powershell")
+            if ps:
+                ps_f = d / "math_guard.ps1"
+                ps_f.write_text(emit(self.doc, "powershell"), encoding="utf-8")
+                self.assertEqual(
+                    subprocess.check_output([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(ps_f)], text=True).strip(),
+                    expected,
+                )
 
 
 if __name__ == "__main__":
