@@ -1,6 +1,6 @@
 namespace blood.query;
 
-priv const CLOSE_CACHE_VERSION: u32 = 14
+priv const CLOSE_CACHE_VERSION: u32 = 15
 priv const CLOSE_BUCKETS: u64 = 64u64
 priv const CLOSE_PAR_BUCKETS_MIN: u64 = 4u64
 priv const CLOSE_PAR_UNITS_MIN: u64 = 64u64
@@ -21,7 +21,7 @@ priv const CLOSE_FRAME_MIN: u64 = CLOSE_FRAME_HEADER + CLOSE_FRAME_TRAILER
 priv const CLOSE_FRAME_COMPRESS_MIN: u64 = 1024u64
 priv const CLOSE_READ_PREALLOC_CAP: u64 = 16_777_216u64
 priv const CLOSE_FRAME_TAG: str = "blood.query.close-frame.v1"
-priv const CLOSE_KEY_TAG: str = "blood.query.close-key.v4"
+priv const CLOSE_KEY_TAG: str = blood.CLOSE_KEY_DOMAIN
 priv const CLOSE_BATCH_KEY_TAG: str = "blood.query.close-batch-key.v2"
 priv const CLOSE_CONST_REFS_TAG: str = "blood.query.close-const-refs.v2"
 priv const CLOSE_NOM_KEYS_TAG: str = "blood.query.close-nom-keys.v2"
@@ -60,7 +60,7 @@ priv fn close_cache_env_bypass() -> bool {
     cold == "1"
 }
 
-/// Manifest pointer to one v14 `u-` bucket file and its paired `n-` metadata frame.
+/// Manifest pointer to one v15 `u-` bucket file and its paired `n-` metadata frame.
 /// A non-empty `u-` file holds a leading `.Bucket` header frame of `hdr_len` bytes (whose BLAKE3
 /// trailer is `digest`, Merkle-covering every unit's header and `.UnitBody` chunk digest/lengths)
 /// followed by `1..=count` strictly contiguous `.UnitBody` chunk frames filling `hdr_len..file_len`.
@@ -172,7 +172,7 @@ priv struct FinalUnitWire {
     priv stub_marks: Option<blood.link.BodyMarks> = .None
 }
 
-/// One compressed or raw `.UnitBody` chunk frame inside a v14 `u-` bucket file.
+/// One compressed or raw `.UnitBody` chunk frame inside a v15 `u-` bucket file.
 @derive(Copy, Eq, bind.Pack)
 priv struct CloseBodyChunk {
     priv raw_len: u32
@@ -180,7 +180,7 @@ priv struct CloseBodyChunk {
     priv digest: blood_core.ContentDigest
 }
 
-/// Authenticated leading `.Bucket` header payload of a v14 `u-` bucket file. `heads` precedes
+/// Authenticated leading `.Bucket` header payload of a v15 `u-` bucket file. `heads` precedes
 /// `chunks` so `close_encode_bucket_with` streams heads and appends `chunks` without copying.
 @derive(bind.Pack)
 priv struct CloseBucketHeader {
@@ -188,7 +188,7 @@ priv struct CloseBucketHeader {
     priv chunks: Vec<CloseBodyChunk>
 }
 
-/// Eager, body-free header for one unit inside a v14 `u-` bucket's leading `.Bucket` frame.
+/// Eager, body- and refs-free header for one unit inside a v15 `u-` bucket's leading `.Bucket` frame.
 priv struct CloseBucketHead {
     priv unit_index: u64
     priv id: blood.link.UnitId
@@ -198,8 +198,9 @@ priv struct CloseBucketHead {
     priv body_len: u32
     priv strings_len: u32
     priv urefs_len: u32
+    priv refs_len: u32
+    priv refs_digest: blood.Hash
     priv quote_refs: Vec<u32>
-    priv refs: Vec<Option<blood.Hash>>
     priv symbol: Option<compiler.SymbolName>
     priv origin: InstOriginWire
     priv inst_digest: Option<blood.Hash> = .None
@@ -338,6 +339,8 @@ priv struct CloseReuseUnit {
     priv unit_index: u64
     priv content_digest: blood.Hash
     priv unit_hash: blood.Hash
+    priv refs_len: u32
+    priv refs_digest: blood.Hash
     priv rel_chunk: u32
     priv in_off: u32
     priv in_len: u32
@@ -1348,8 +1351,9 @@ priv fn close_pack_bucket_head_prefix(
     body_len: u32,
     strings_len: u32,
     urefs_len: u32,
+    refs_len: u32,
+    refs_digest: blood.Hash,
     quote_refs: [u32],
-    refs: [Option<blood.Hash>],
     symbol: Option<compiler.SymbolName>,
     mut out: buf<u8>,
 ) {
@@ -1359,9 +1363,11 @@ priv fn close_pack_bucket_head_prefix(
     bind.Pack.pack(body_len, mut out)
     bind.Pack.pack(strings_len, mut out)
     bind.Pack.pack(urefs_len, mut out)
+    bind.Pack.pack(refs_len, mut out)
+    close_pack_raw_hash(refs_digest, mut out)
     bind.Pack.pack(quote_refs.len(), mut out)
     for qi in quote_refs { bind.Pack.pack(qi, mut out) }
-    close_pack_unit_refs_symbol(refs, symbol, mut out)
+    bind.Pack.pack(symbol, mut out)
 }
 
 priv fn close_pack_bucket_head_body_ref(
@@ -1379,8 +1385,8 @@ impl bind.Pack for CloseBucketHead {
     fn pack(x: Self, mut out: buf<u8>) {
         close_pack_bucket_head_prefix(
             x.unit_index, x.id, x.content, x.content_digest, x.unit_hash,
-            x.body_len, x.strings_len, x.urefs_len, x.quote_refs.view_of(),
-            x.refs.view_of(), x.symbol, mut out,
+            x.body_len, x.strings_len, x.urefs_len, x.refs_len, x.refs_digest,
+            x.quote_refs.view_of(), x.symbol, mut out,
         )
         bind.Pack.pack(x.origin, mut out)
         close_pack_unit_tail(x.inst_digest, x.stub_marks, mut out)
@@ -1397,6 +1403,8 @@ impl bind.Pack for CloseBucketHead {
         let body_len: u32 = bind.Pack.unpack(bytes, mut r)?
         let strings_len: u32 = bind.Pack.unpack(bytes, mut r)?
         let urefs_len: u32 = bind.Pack.unpack(bytes, mut r)?
+        let refs_len: u32 = bind.Pack.unpack(bytes, mut r)?
+        let refs_digest = close_unpack_raw_hash(bytes, mut r)?
         let qr_at = r.at
         let quote_refs: Vec<u32> = bind.Pack.unpack(bytes, mut r)?
         for i in 1..quote_refs.len() {
@@ -1405,7 +1413,6 @@ impl bind.Pack for CloseBucketHead {
         if !quote_refs.is_empty() && quote_refs[quote_refs.len() - 1u64] >= urefs_len {
             fail std.Malformed { at: qr_at }
         }
-        let refs = close_unpack_resolved_refs(bytes, mut r)?
         let symbol: Option<compiler.SymbolName> = bind.Pack.unpack(bytes, mut r)?
         let origin: InstOriginWire = bind.Pack.unpack(bytes, mut r)?
         let inst_digest = close_unpack_maybe_hash(bytes, mut r)?
@@ -1415,8 +1422,8 @@ impl bind.Pack for CloseBucketHead {
         let in_len: u32 = bind.Pack.unpack(bytes, mut r)?
         CloseBucketHead {
             unit_index, id, content, content_digest, unit_hash,
-            body_len, strings_len, urefs_len, quote_refs: move quote_refs,
-            refs: move refs, symbol: move symbol, origin: move origin,
+            body_len, strings_len, urefs_len, refs_len, refs_digest,
+            quote_refs: move quote_refs, symbol: move symbol, origin: move origin,
             inst_digest, stub_marks, chunk, in_off, in_len,
         }
     }
@@ -1427,6 +1434,7 @@ impl bind.Pack for CloseBucketHead {
 priv fn close_pack_bucket_head(
     unit_index: u64,
     fu: FinalUnit,
+    refs_digest: blood.Hash,
     quote_refs: [u32],
     chunk: u32,
     in_off: u32,
@@ -1437,7 +1445,7 @@ priv fn close_pack_bucket_head(
     close_pack_bucket_head_prefix(
         unit_index, fu.id, fu.content, fu.content_digest, u.hash,
         u.body.len().to_u32(), u.strings.len().to_u32(), u.refs.len().to_u32(),
-        quote_refs, fu.unit.refs.view_of(), fu.unit.symbol, mut out.items,
+        fu.unit.refs.len().to_u32(), refs_digest, quote_refs, fu.unit.symbol, mut out.items,
     )
     close_pack_origin(fu.unit.origin, mut out)
     close_pack_unit_tail(fu.unit.inst_digest, fu.unit.stub_marks, mut out.items)
@@ -1543,8 +1551,8 @@ priv fn close_unit_from_wire(move w: FinalUnitWire) -> FinalUnit {
 priv fn close_lazy_unit_from_head(bucket: u8, move h: CloseBucketHead) -> FinalUnit {
     let handle = close_lazy_ref_of(bucket, h)
     let CloseBucketHead {
-        id, content, content_digest, unit_hash, quote_refs,
-        refs, symbol, origin, inst_digest, stub_marks, ..
+        id, content, content_digest, unit_hash, refs_digest, quote_refs,
+        symbol, origin, inst_digest, stub_marks, ..
     } = move h
     FinalUnit {
         id, content, content_digest,
@@ -1553,11 +1561,11 @@ priv fn close_lazy_unit_from_head(bucket: u8, move h: CloseBucketHead) -> FinalU
             unit: blood.Unit {
                 hash: unit_hash, strings: [], types: [], refs: [], body: [], type_args: [],
             },
-            refs: move refs, nominals: [], symbol: move symbol,
+            refs: [], nominals: [], symbol: move symbol,
             origin: close_origin_owned(move origin),
             inst_digest, stub_marks,
         },
-        lazy: .Some(LazyUnitBody { handle, quote_refs: move quote_refs }),
+        lazy: .Some(LazyUnitBody { handle, refs_digest, quote_refs: move quote_refs }),
     }
 }
 
