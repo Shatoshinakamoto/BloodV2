@@ -242,6 +242,20 @@ class Bv2EmitDifferentialTest(unittest.TestCase):
                 rc = subprocess.call([sh_bin, str(bad_sh)], stderr=subprocess.DEVNULL)
                 self.assertNotEqual(rc, 0)
 
+            # 14. AWK (gawk / awk live execution)
+            msys_gawk = Path(r"C:\msys64\usr\bin\gawk.exe")
+            awk_bin = str(msys_gawk) if msys_gawk.exists() else (shutil.which("gawk") or shutil.which("awk"))
+            if awk_bin:
+                awk_f = d / "math_guard.awk"
+                awk_f.write_text(emit(self.doc, "awk"), encoding="utf-8")
+                self.assertEqual(subprocess.check_output([awk_bin, "-f", str(awk_f)], text=True).strip(), expected)
+                bad_doc = json.loads(json.dumps(self.doc))
+                bad_doc["entry"]["args"][2] = -5
+                bad_awk = d / "math_guard_bad.awk"
+                bad_awk.write_text(emit(bad_doc, "awk"), encoding="utf-8")
+                rc = subprocess.call([awk_bin, "-f", str(bad_awk)], stderr=subprocess.DEVNULL)
+                self.assertNotEqual(rc, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
