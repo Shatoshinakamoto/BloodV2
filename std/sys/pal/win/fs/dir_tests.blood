@@ -1,0 +1,87 @@
+/// Cross-platform and Windows regression tests for `std.rt.win_mkdir` error refinement.
+namespace std
+
+priv fn fake_mkdir_probe(full: str, prefix_len: u64, follow: std.sys.WinStatFollow) -> WinMkdirProbe {
+    let path = full[0..prefix_len]
+    if path == r#"C:\tmp"# || path == r#"\\?\C:\tmp"# || path == "dir" {
+        return .Dir
+    }
+    if path == r#"C:\tmp\file"# || path == r#"C:\tmp/file"# || path == r#"\\?\C:\tmp\file"#
+        || path == r#"C:file"# || path == "file"
+    {
+        return .NonDir
+    }
+    if path == r#"C:\tmp\sym_file"# {
+        return .NonDir
+    }
+    if path == r#"C:\tmp\dangling"# {
+        return if follow is .NoFollow { .NonDir } else { .Missing }
+    }
+    if path == r#"C:\tmp\denied"# {
+        return .Other
+    }
+    if path == r#"C:\tmp\notdir_err"# {
+        return .NotDir
+    }
+    .Missing
+}
+
+test "win_mkdir_errno_with maps non-directory ancestors to ENOTDIR and existing trailing-slash entries to EEXIST" {
+    let pnf = WIN_ERR_PATH_NOT_FOUND
+    let notdir = WIN_ERR_DIRECTORY
+
+    // Non-directory ancestor (direct, nested, mixed slash, verbatim, drive-relative, relative, symlink-to-file).
+    assert win_mkdir_errno_with(r#"C:\tmp\file\child"#, pnf, fake_mkdir_probe) == std.os.ENOTDIR
+    assert win_mkdir_errno_with(r#"C:\tmp/file/child"#, pnf, fake_mkdir_probe) == std.os.ENOTDIR
+    assert win_mkdir_errno_with(r#"C:\tmp\file\a\b"#, pnf, fake_mkdir_probe) == std.os.ENOTDIR
+    assert win_mkdir_errno_with(r#"C:\tmp\file\child\"#, pnf, fake_mkdir_probe) == std.os.ENOTDIR
+    assert win_mkdir_errno_with(r#"\\?\C:\tmp\file\child"#, pnf, fake_mkdir_probe) == std.os.ENOTDIR
+    assert win_mkdir_errno_with(r#"C:file\child"#, pnf, fake_mkdir_probe) == std.os.ENOTDIR
+    assert win_mkdir_errno_with(r#"file\child"#, pnf, fake_mkdir_probe) == std.os.ENOTDIR
+    assert win_mkdir_errno_with(r#"C:\tmp\sym_file\child"#, pnf, fake_mkdir_probe) == std.os.ENOTDIR
+    assert win_mkdir_errno_with(r#"C:\tmp\notdir_err\child"#, pnf, fake_mkdir_probe) == std.os.ENOTDIR
+
+    // Missing and dangling-symlink ancestors, roots, and non-ENOENT probe errors stay ENOENT.
+    assert win_mkdir_errno_with(r#"C:\tmp\missing\child"#, pnf, fake_mkdir_probe) == std.os.ENOENT
+    assert win_mkdir_errno_with(r#"C:\tmp\dangling\child"#, pnf, fake_mkdir_probe) == std.os.ENOENT
+    assert win_mkdir_errno_with(r#"C:\missing\child"#, pnf, fake_mkdir_probe) == std.os.ENOENT
+    assert win_mkdir_errno_with(r#"C:\tmp\denied\child"#, pnf, fake_mkdir_probe) == std.os.ENOENT
+    assert win_mkdir_errno_with(r#"C:\"#, pnf, fake_mkdir_probe) == std.os.ENOENT
+    assert win_mkdir_errno_with(r#"dir\missing\child"#, pnf, fake_mkdir_probe) == std.os.ENOENT
+    assert win_mkdir_errno_with("leaf", pnf, fake_mkdir_probe) == std.os.ENOENT
+
+    // Non-verbatim `..` is folded lexically by Win32, so skip the ancestor walk.
+    assert win_mkdir_errno_with(r#"C:\tmp\file\..\missing\child"#, pnf, fake_mkdir_probe) == std.os.ENOENT
+
+    // Trailing separator on an existing file, dir, or dangling symlink maps to EEXIST.
+    assert win_mkdir_errno_with(r#"C:\tmp\file\"#, pnf, fake_mkdir_probe) == std.os.EEXIST
+    assert win_mkdir_errno_with(r#"C:\tmp/file/"#, notdir, fake_mkdir_probe) == std.os.EEXIST
+    assert win_mkdir_errno_with(r#"C:\tmp\dangling\"#, notdir, fake_mkdir_probe) == std.os.EEXIST
+    assert win_mkdir_errno_with(r#"\\?\C:\tmp\file\"#, notdir, fake_mkdir_probe) == std.os.EEXIST
+    // Strict verbatim `\\?\` treats `/` as a literal name byte, not a trailing separator.
+    assert win_mkdir_errno_with(r#"\\?\C:\tmp\file/"#, pnf, fake_mkdir_probe) == std.os.ENOENT
+    // Without a trailing separator, ERROR_DIRECTORY stays ENOTDIR.
+    assert win_mkdir_errno_with(r#"C:\tmp\file\child"#, notdir, fake_mkdir_probe) == std.os.ENOTDIR
+
+    // Unrelated Win32 errors pass straight through win32_error_to_errno.
+    assert win_mkdir_errno_with(r#"C:\tmp\file"#, 183u32, fake_mkdir_probe) == std.os.EEXIST
+    assert win_mkdir_errno_with(r#"C:\tmp\file\child"#, 5u32, fake_mkdir_probe) == std.os.EACCES
+}
+
+@target(os: "windows")
+test "win_mkdir reports EEXIST on existing file and ENOTDIR beneath a regular file" {
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let root = std.os.temp_dir("/tmp", "win-mkdir-errno")?
+        defer { std.os.remove_all(root) ?? () }
+        let file = std.path.join(root, "file")
+        std.sys.write_text(file, "x")?
+        let e_file: i32 = try { std.rt.win_mkdir(file)?; 0i32 } catch { std.os.Errno { code } => code }
+        let e_slash: i32 = try { std.rt.win_mkdir("$file/")?; 0i32 } catch { std.os.Errno { code } => code }
+        let e_child: i32 = try { std.rt.win_mkdir("$file/child")?; 0i32 } catch { std.os.Errno { code } => code }
+        let e_miss: i32 = try { std.rt.win_mkdir("$root/missing/child")?; 0i32 } catch { std.os.Errno { code } => code }
+        assert e_file == std.os.EEXIST
+        assert e_slash == std.os.EEXIST
+        assert e_child == std.os.ENOTDIR
+        assert e_miss == std.os.ENOENT
+    }
+}

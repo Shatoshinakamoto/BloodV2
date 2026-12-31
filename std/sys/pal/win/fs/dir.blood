@@ -2,6 +2,77 @@
 /// working directory, and executable-path queries for `std/sys/pal/win/fs.blood`.
 namespace std;
 
+/// Outcome of probing one path after `CreateDirectoryW` fails with `ERROR_PATH_NOT_FOUND` or
+/// `ERROR_DIRECTORY`.
+@derive(Copy, Eq)
+priv enum WinMkdirProbe {
+    Dir,
+    NonDir,
+    Missing,
+    NotDir,
+    Other,
+}
+
+/// Refines a failed `CreateDirectoryW` Win32 error `gle` on `path` to match POSIX `mkdir`:
+/// a trailing separator on an existing entry (`file/`, `dangling/`) maps to `EEXIST`, and
+/// `ERROR_PATH_NOT_FOUND` beneath an existing non-directory ancestor (`file/child`,
+/// `sym_file/child`) maps to `ENOTDIR`, while missing or
+/// dangling ancestors stay `ENOENT`. Skips the ancestor walk when a non-verbatim path contains
+/// `..`, because Win32 folds `..` lexically before reaching the filesystem.
+priv fn win_mkdir_errno_with(
+    path: str,
+    gle: u32,
+    probe: fn(str, u64, std.sys.WinStatFollow) -> WinMkdirProbe,
+) -> i32 {
+    let base: i32 = std.sys.win32_error_to_errno(gle)
+    if gle != WIN_ERR_PATH_NOT_FOUND && gle != WIN_ERR_DIRECTORY {
+        return base
+    }
+    let wp: std.path.WinPrefix = std.path.parse_win_prefix(path)
+    if !std.path.win_prefix_is_complete(path, wp) {
+        return base
+    }
+    let end: u64 = std.path.win_trim_end(path, wp)
+    if end <= wp.root_end {
+        return base
+    }
+    let trimmed = path[0..end]
+    if end < path.len() && (probe(path, end, .NoFollow) is .Dir | .NonDir) {
+        return std.os.EEXIST
+    }
+    if gle != WIN_ERR_PATH_NOT_FOUND || std.path.win_has_parent_segment(trimmed, wp) {
+        return base
+    }
+    let cur_end: u64 = end
+    loop {
+        let .Some(parent) = std.path.parent_view_in(std.path.PathFlavor.Windows, path[0..cur_end]) else { break }
+        if parent.len() <= wp.root_end || parent.len() >= cur_end { break }
+        let plen = parent.len()
+        match probe(path, plen, .Follow) {
+            .NonDir | .NotDir => return std.os.ENOTDIR,
+            .Dir | .Other => return base,
+            .Missing => cur_end = plen,
+        }
+    }
+    base
+}
+
+priv fn win_mkdir_probe(path: str, prefix_len: u64, follow: std.sys.WinStatFollow) -> WinMkdirProbe {
+    let st = std.sys.zero_stat()
+    try {
+        win_stat_path_mode(path[0..prefix_len], mut st, follow)?
+        if std.sys.stat_meta(st).kind is .Dir { .Dir } else { .NonDir }
+    } catch {
+        std.os.Errno { code } => if code == std.os.ENOENT {
+            .Missing
+        } else if code == std.os.ENOTDIR {
+            .NotDir
+        } else {
+            .Other
+        },
+    }
+}
+
 /// Creates directory `path` via `CreateDirectoryW` using caller-owned `WinWideScratch`
 /// (zero heap allocs for paths `<= 271` final UTF-16 units).
 pub fn std.rt.win_mkdir(path: str) fails { std.os.Errno } {
@@ -27,7 +98,7 @@ pub fn std.rt.win_mkdir(path: str) fails { std.os.Errno } {
         }
         if !nul_ok { fail std.os.Errno { code: std.os.EINVAL } }
         if ok == 0 {
-            fail std.os.Errno { code: std.sys.win32_error_to_errno(gle) }
+            fail std.os.Errno { code: win_mkdir_errno_with(path, gle, win_mkdir_probe) }
         }
     } else {
         if path.len == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
