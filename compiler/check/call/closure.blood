@@ -242,12 +242,24 @@ pub fn call_closure_arg(env: Env, mut s: State, r: Request, t: Target, mut inf: 
     // `ReachBlock`s for their body (including pending items queued inside); capturing closures keep
     // the caller's provider stack and `s.elab.blocked`.
     let saved_blocked: Vec<u32> = if no_ambient { std.mem.take(mut s.elab.blocked) } else { [] }
+    // Under a call-scoped handler (`??` or `try f()`), keep a direct `@inline` closure's escaping
+    // failures separate from eager argument failures so the handler catches them like a lifted one.
+    let capture_inline = inline && inline_call_captures(env.d, s, r.expr.id)
+    let bodies_before = s.bodies.len()
+    let try_depth = s.tries.len()
+    if capture_inline { s.tries.push(TryFrame { raised: [] }) }
     let val = {
         defer { if no_ambient { s.elab.blocked = std.mem.take(mut saved_blocked) } }
+        errdefer { if capture_inline { s.tries.truncate(try_depth) } }
         call_closure_run_in(
             env, mut s, inner, result, unit_default, first, locals, callable,
             mode, snapshot, ambient, want_fwd, objc_block, on_fail_hint,
         )?
+    }
+    if capture_inline {
+        let frame = s.tries.pop() ?? fail missing(at, blood.Construct.Malformed)
+        let TryFrame { raised, .. } = move frame
+        inline_call_record(env, mut s, bodies_before, move raised, at)?
     }
     infer_sync_vars(mut s, mut inf)?
     if has_open {
