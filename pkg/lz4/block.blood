@@ -1,6 +1,9 @@
-// Kernel: decompress_fast and decompress_fast_steady decode raw LZ4 blocks with SIMD copies.
+// Kernel: decompress_fast decodes raw LZ4 blocks using SIMD copies and overlap swizzle tables.
 // Reference: pkg/lz4/lz4_tests.blood#ref_decode_block
 // Test: pkg/lz4/lz4_tests.blood#block decoder matches ref_decode_block on slack and error edges
+// Kernel: decompress_fast_steady decodes LZ4 blocks past 64 KiB using unrolled SIMD ladders.
+// Reference: pkg/lz4/lz4_tests.blood#ref_decode_block
+// Test: pkg/lz4/block_tests.blood#steady decode ladders match the scalar format model at boundaries
 /// LZ4 block compressor and decompressor (pure Blood, zero `unsafe`).
 ///
 /// Compressor:
@@ -936,10 +939,9 @@ priv fn copy_match_overlap(mut dst: [u8], out_start: u64, offset: u64, match_len
 ///
 /// Handles literals `0..=64` and matches `4..=273`; longer literals, matches over 273 bytes, and
 /// extended matches exceeding `dst.len() - 32 - match_out` pause cleanly for
-/// `decompress_one_exact`. When started below `STEADY_MIN_OUT` on a buffer large enough for
-/// `decompress_fast_steady`, pauses as soon as `out_pos >= STEADY_MIN_OUT` so the caller can hand
-/// off to the steady leaf. Every wildcopy write stays strictly inside
-/// `dst[cursor.out_pos..dst.len()]`.
+/// `decompress_one_exact`. To pause at `STEADY_MIN_OUT` for handoff to `decompress_fast_steady`,
+/// the caller passes a prefix-capped `dst` subslice so this inner loop stays free of an extra
+/// check. Every wildcopy write stays strictly inside `dst[cursor.out_pos..dst.len()]`.
 @inline(never)
 @overflow(wrap)
 priv fn decompress_fast(src: [u8], mut dst: [u8], mut cursor: DecodeCursor) -> DecodeStep {
@@ -957,15 +959,8 @@ priv fn decompress_fast(src: [u8], mut dst: [u8], mut cursor: DecodeCursor) -> D
     let overlap_step: [u8] = OVERLAP.step
     let in_pos = cursor.in_pos
     let out_pos = cursor.out_pos
-    // Keep `out_limit` bound directly to `dst_len - DECODE_SLACK` so `profile --prove` retains the
-    // slice-length bound; gate the steady-state handoff separately.
-    let stop_at_steady = out_pos < STEADY_MIN_OUT
-        && src_len >= STEADY_DECODE_SLACK
-        && dst_len >= STEADY_MIN_OUT + STEADY_DECODE_SLACK
 
-    while in_pos <= in_limit && out_pos <= out_limit
-        && (!stop_at_steady || out_pos < STEADY_MIN_OUT)
-    {
+    while in_pos <= in_limit && out_pos <= out_limit {
         let token = src[in_pos].to_u64()
         let literal_nibble = token >> 4
         let match_nibble = token & RUN_MASK
@@ -1328,7 +1323,18 @@ pub fn decompress_block_slice(src: [u8], mut dst: [u8], base: u64 = 0) -> u64 fa
         if cursor.out_pos < STEADY_MIN_OUT
             && has_decode_slack(src_len, dst_len, cursor, DECODE_SLACK)
         {
-            if decompress_fast(src, mut dst, mut cursor) is .Corrupt { fail Error.Corrupt }
+            // Cap the prefix slice so `decompress_fast`'s existing `out_limit = dst.len() -
+            // DECODE_SLACK` pauses as soon as `out_pos >= STEADY_MIN_OUT` with zero extra work in
+            // the inner loop.
+            let prefix_cap = STEADY_MIN_OUT - 1 + DECODE_SLACK
+            let step = if src_len - cursor.in_pos >= STEADY_DECODE_SLACK
+                && dst.len() >= STEADY_MIN_OUT + STEADY_DECODE_SLACK
+            {
+                decompress_fast(src, mut dst[..prefix_cap], mut cursor)
+            } else {
+                decompress_fast(src, mut dst, mut cursor)
+            }
+            if step is .Corrupt { fail Error.Corrupt }
             if cursor.in_pos >= src_len { break }
         }
         if cursor.out_pos >= STEADY_MIN_OUT {

@@ -296,7 +296,7 @@ test "fast literal and overlap paths match the scalar format model" {
     }
 }
 
-test "steady decode ladders match the scalar format model across boundary lengths" {
+test "steady decode ladders match the scalar format model at boundaries" {
     assert STEADY_DECODE_SLACK == 576
     assert STEADY_MIN_OUT == MAX_DISTANCE + 1
     let history = std.rand.stream_bytes(101, STEADY_MIN_OUT)
@@ -317,6 +317,10 @@ test "steady decode ladders match the scalar format model across boundary length
             check_wire(wire, history)?
         }
     }
+    let edge: Vec<u8> = []
+    sequence(mut edge, b"", 65_535, 4)
+    tail(mut edge, 600)
+    check_wire(edge, history)?
 }
 
 test "prefix decode hands off cleanly across the 65536-byte steady boundary" {
@@ -328,6 +332,29 @@ test "prefix decode hands off cleanly across the 65536-byte steady boundary" {
         sequence(mut wire, data.view_of()[..269], 65_535, 273)
         tail(mut wire, 600)
         check_wire(wire, history)?
+        if start < STEADY_MIN_OUT {
+            let short: Vec<u8> = []
+            sequence(mut short, data.view_of()[..16], 8, 16)
+            let cross_in = short.len()
+            let cross_out = start + 32
+            sequence(mut short, b"", 32, 65)
+            tail(mut short, 600)
+            assert short.len() - cross_in >= STEADY_DECODE_SLACK
+            check_wire(short, history)?
+            let cap = cross_out + STEADY_DECODE_SLACK
+            let backing = Vec.filled(cap + 32, 0xdeu8)
+            backing.copy_from_slice(0, history, 0, start)
+            let result = try decompress_block_slice(short, mut backing.slice_mut(0, cap), start)
+            check_error(result, cap, .OutputTooLarge)
+            assert std.bytes.eq(backing.view_of()[..start], history)
+            assert std.bytes.eq(backing.view_of()[cap..], [0xde; 32])
+            // `decompress_fast` writes 3 x 32 = 96 B for a 65 B match; `decompress_fast_steady`'s
+            // `match_len > 64` ladder writes 4 x 32 = 128 B (through `cross_out + 127`).
+            let want = data[15]
+            assert want != 0xde
+            assert backing[cross_out + 127] == want
+            assert backing[cross_out + 128] == 0xde
+        }
     }
     let wire = initial_sequence(65_520)
     sequence(mut wire, data.view_of()[..12], 8, 8)
@@ -374,6 +401,8 @@ test "steady decode enforces the exact 576-byte slack boundary and leaves canari
         let dst = Vec.filled(STEADY_MIN_OUT + wire_len, 0u8)
         let bad = try decompress_block_slice(wire, mut dst.view_of_mut(), STEADY_MIN_OUT)
         assert bad is .Err(.Corrupt)
+        wire[0] = 0xf0
+        assert (try decompress_block_slice(wire, mut dst.view_of_mut(), 65_536)) is .Err(.Corrupt)
     }
 }
 
