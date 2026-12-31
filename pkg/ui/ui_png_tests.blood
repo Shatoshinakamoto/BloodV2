@@ -3,13 +3,16 @@ namespace ui.linux_shell_tests
 
 test "ui_png.h compresses RGBA and round-trips through smoke_linux.c load_png" {
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        for host in ["pkg/ui/linux/wgpu_linux.c", "pkg/ui/win/d3d12_win.c"] {
-            assert std.sys.Fs.read_text(host)?.contains("#include \"../ui_png.h\"")
-        }
+        let gpu: str = std.sys.Fs.read_text("pkg/ui/linux/wgpu_linux.c")?
+        let win: str = std.sys.Fs.read_text("pkg/ui/win/d3d12_win.c")?
+        assert gpu.contains("#include \"../ui_png.h\"")
+        assert win.contains("#include \"../ui_png.h\"")
+        let w_ix = gpu.find("static bool write_png(") ?? 0
+        let w_end = gpu.find("UiText *ui_gpu_text(") ?? 0
         let sm: str = std.sys.Fs.read_text("pkg/ui/linux/smoke_linux.c")?
         let l_ix = sm.find("typedef struct { uint8_t *px; size_t w, h; } Png;") ?? 0
         let l_end = sm.find("// How many pixels of the point rect") ?? 0
-        assert l_ix > 0 && l_end > l_ix
+        assert w_ix > 0 && w_end > w_ix && l_ix > 0 && l_end > l_ix
         let td = std.r#test.TempDir.with_prefix("ui_png_rt")?
         defer std.r#test.TempDir.close_quiet(move td)
         let cpath: str = td.join("png_rt.c")?
@@ -17,17 +20,9 @@ test "ui_png.h compresses RGBA and round-trips through smoke_linux.c load_png" {
         let ppath: str = td.join("out.png")?
         let src: str = "#define _CRT_SECURE_NO_WARNINGS\n#include \"pkg/ui/ui_png.h\"\n"
         src.push("#define PNG_MAX_DIM 16384u\n")
+        src.push(gpu[w_ix..w_end])
         src.push(sm[l_ix..l_end])
         src.push(r##"
-static bool write_png(const char *p, const uint8_t *px, uint32_t w, uint32_t h) {
-    uint8_t *z = NULL; uint32_t zn = 0u;
-    if (!p || !ui_png_encode_zlib(px, w, h, &z, &zn)) return false;
-    FILE *f = fopen(p, "wb");
-    bool ok = f && ui_png_write_stream(f, w, h, z, zn);
-    if (f) ok = fclose(f) == 0 && ok;
-    free(z);
-    return ok;
-}
 static uint32_t ref_sub_adler(const uint8_t *px, uint32_t w, uint32_t h) {
     uint32_t a = 1u, b = 0u; size_t bpr = (size_t)w * 4u;
     for (uint32_t y = 0u; y < h; y++) {

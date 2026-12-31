@@ -107,7 +107,7 @@ static inline size_t ui_png_deflate_fixed(const uint8_t *src, size_t n, uint8_t 
         0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
         7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
     };
-    enum { UI_PNG_HBITS = 14, UI_PNG_HSIZE = 1 << 14, UI_PNG_HMASK = UI_PNG_HSIZE - 1 };
+    enum { UI_PNG_HBITS = 14, UI_PNG_HSIZE = 1 << UI_PNG_HBITS, UI_PNG_HMASK = UI_PNG_HSIZE - 1 };
     if (cap < 10u || n > 0x7FFFFFFFu) return 0u;
     uint32_t *ht = calloc((size_t)UI_PNG_HSIZE, sizeof(uint32_t));
     if (!ht) return 0u;
