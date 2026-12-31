@@ -14,6 +14,7 @@ on:
       - "pkg/ui/ui_host_abi.h"
       - "pkg/ui/ui_host_abi_gen.h"
       - "pkg/ui/ui_clips.h"
+      - "pkg/ui/ui_ime.h"
       - "pkg/ui/mac/ui_abi.h"
       - "pkg/ui/mac/ui_types.h"
       - "pkg/ui/mac/metal_mac.m"
