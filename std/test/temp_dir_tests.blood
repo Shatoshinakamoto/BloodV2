@@ -1,5 +1,5 @@
 /// Tests for `std/test/temp_dir.blood`: real and in-memory temporary directories, the scoped
-/// helpers, the child-path rules, and the link guards that keep `close` and `tempdir_adopt` inside
+/// helpers, the child-path rules, and the link guards that keep `close` inside
 /// the tree they made, refusing a planted link without deleting anything through it.
 namespace std.test_temp_dir_tests;
 
@@ -397,91 +397,6 @@ test "Windows TempDir env precedence checks TEMP, TMP, then TMPDIR and preserves
 
 namespace std.r#test;
 
-/// `symlink(2)` for the `tempdir_adopt` guards, at `std.r#test` home where the private short
-/// name is reachable: a refusal is only real against a link on a machine filesystem.
-@target(os: "linux", os: "macos")
-priv extern service TempDirAdoptLinkSys {
-    fn symlink(target: str, link: str) -> i32 fails { std.os.Errno } = "symlink";
-}
-
-priv fn adopt_is_denied(candidate: str, root: str) -> bool needs { std.sys.Fs } {
-    let d = tempdir_adopt(candidate, root.clone()) catch { e => return e.kind is .Denied }
-    TempDir.close_quiet(move d)
-    false
-}
-
-test "tempdir_adopt refuses a link standing at the name and leaves the link and its target intact" {
-    if std.os.target_os() >= 2u8 { return }
-    provide { std.sys.SystemFs, std.sys.SystemEnv, TempDirAdoptLinkSys } {
-        let outer: TempDir = TempDir.with_prefix("adopt_link")?
-        let root: str = TempDir.keep(move outer)
-        defer { let _ = try std.sys.Fs.remove_tree(root) }
-        let leaf: str = ".tmp.blood-tmp-7-7"
-        let victim: str = std.path.join(root, "victim_sub")
-        let target: str = std.path.join(victim, leaf)
-        let sentinel: str = std.path.join(target, "keep.txt")
-        let candidate: str = std.path.join(root, leaf)
-        std.sys.Fs.make_dir_all(target)?
-        std.sys.Fs.write_atomic(sentinel, "sentinel")?
-        let _ = TempDirAdoptLinkSys.symlink(std.path.join("victim_sub", leaf), candidate)?
-        assert std.sys.Fs.stat(candidate)?.kind is .Symlink
-        // The link names a same-leaf directory under the root, the shape a leaf-only check takes
-        // for this process's own directory: adopting it would have handed close its target.
-        assert adopt_is_denied(candidate, root)
-        // A refused adopt is side-effect free: the link and the tree it reaches both still stand.
-        assert std.sys.Fs.stat(candidate)?.kind is std.sys.FileKind.Symlink
-        assert std.sys.Fs.read_text(sentinel)? == "sentinel"
-        assert std.sys.Fs.stat(target)?.kind is std.sys.FileKind.Dir
-        std.sys.Fs.remove_tree(root)?
-        assert !std.sys.Fs.exists(root)?
-    }
-}
-
-test "tempdir_adopt refuses a path reached through an ancestor link and deletes nothing under it" {
-    if std.os.target_os() >= 2u8 { return }
-    provide { std.sys.SystemFs, std.sys.SystemEnv, TempDirAdoptLinkSys } {
-        let outer: TempDir = TempDir.with_prefix("adopt_anc")?
-        let root: str = TempDir.keep(move outer)
-        defer { let _ = try std.sys.Fs.remove_tree(root) }
-        let leaf: str = ".tmp.blood-tmp-7-7"
-        let victim: str = std.path.join(root, "victim_sub")
-        let target: str = std.path.join(victim, leaf)
-        let sentinel: str = std.path.join(target, "keep.txt")
-        let sub_link: str = std.path.join(root, "sub_link")
-        std.sys.Fs.make_dir_all(target)?
-        std.sys.Fs.write_atomic(sentinel, "sentinel")?
-        let _ = TempDirAdoptLinkSys.symlink("victim_sub", sub_link)?
-        let candidate: str = std.path.join(sub_link, leaf)
-        // `stat` is `lstat` only for the final component, so this name reads as a real directory
-        // and only the canonical answer can refuse it. A refusal that cleaned up after itself
-        // would `remove_tree` through `sub_link` and delete `victim_sub`'s contents.
-        assert std.sys.Fs.stat(candidate)?.kind is std.sys.FileKind.Dir
-        assert adopt_is_denied(candidate, root)
-        assert std.sys.Fs.read_text(sentinel)? == "sentinel"
-        assert std.sys.Fs.stat(target)?.kind is std.sys.FileKind.Dir
-        assert std.sys.Fs.list(target)?.len() == 1u64
-        std.sys.Fs.remove_tree(root)?
-        assert !std.sys.Fs.exists(root)?
-    }
-}
-
-test "tempdir_adopt refuses a directory this module never named and deletes nothing in it" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let outer: TempDir = TempDir.with_prefix("adopt_leaf")?
-        let root: str = TempDir.keep(move outer)
-        defer { let _ = try std.sys.Fs.remove_tree(root) }
-        let candidate: str = std.path.join(root, "ordinary_dir")
-        let sentinel: str = std.path.join(candidate, "keep.txt")
-        std.sys.Fs.create_dir(candidate)?
-        std.sys.Fs.write_atomic(sentinel, "sentinel")?
-        assert adopt_is_denied(candidate, root)
-        assert std.sys.Fs.read_text(sentinel)? == "sentinel"
-        assert std.sys.Fs.stat(candidate)?.kind is std.sys.FileKind.Dir
-        std.sys.Fs.remove_tree(root)?
-        assert !std.sys.Fs.exists(root)?
-    }
-}
-
 @derive(Copy)
 priv struct ScopedFailBoom {}
 
@@ -571,29 +486,13 @@ test "with_temp_dir_in under Fs.Empty stays pure and VM-runnable" {
     }
 }
 
-test "tempdir_leaf encodes pid and nonce in compact lowercase base36 and respects NAME_MAX" {
-    assert tempdir_leaf("tmp", 0, 0) == ".tmp.blood-tmp-0-0"
-    assert tempdir_leaf("tmp", 0, 35) == ".tmp.blood-tmp-0-z"
-    assert tempdir_leaf("tmp", 0, 36) == ".tmp.blood-tmp-0-10"
-    assert tempdir_leaf("tmp", -1, 10) == ".tmp.blood-tmp--1-a"
-    let wide = tempdir_leaf("argos-k", 4194304, std.u64.MAX)
-    assert wide == ".argos-k.blood-tmp-2hwcg-3w5e11264sgsf"
-    assert wide.len() == 38
-    let long_prefix = ""
-    for _i in 0..150 {
-        long_prefix.push("\u{e9}")
-    }
-    let trimmed = tempdir_leaf(long_prefix, 4194304, std.u64.MAX)
-    assert trimmed.len() <= 255
-    assert trimmed.ends_with(".blood-tmp-2hwcg-3w5e11264sgsf")
-    assert std.bytes.is_valid_utf8(std.bytes.of_str(trimmed).view_of())
-}
-
 test "TempDir.new_in fails Exists after sixty-four names are taken" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/tmp")?
         for n in 0..64 {
-            std.sys.Fs.create_dir("/tmp/${tempdir_leaf("full", 0, n)}")?
+            let leaf = ".full.blood-tmp-0-"
+            std.rt.push_base36_u64(mut leaf, n)
+            std.sys.Fs.create_dir(std.path.join("/tmp", leaf))?
         }
         assert try {
             TempDir.close_quiet(TempDir.new_in("/tmp", "full")?)
