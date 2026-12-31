@@ -68,7 +68,7 @@ Languages continuously evolve (e.g., Rust 2024 → 2027, C23 → C2y, C++23 → 
 - `supported_features[]` & `deprecated_features[]`
 - `compiler_version_range` + `conformance_suite_sha256`
 - Automated CI matrix checking emitted code against *both* current stable and next-edition flags — failing loudly when an upstream language change alters semantics!
-- **Verified Starter (`profiles/editions-v1.json` + `tools/bv2emit/edition_drift.py`):** passes **28/28** real host-compiler edition checks across `math_guard.bv2.json` and `kernel_mmio_guard.bv2` (`C99/C11/C17/C23` + freestanding `-ffreestanding -nostdlib`, `Rust 2021/2024` + `#![no_std]` `-D warnings`, `Java 17/21/25` `-Xlint:all -Werror`).
+- **Verified Starter (`profiles/editions-v1.json` + `tools/bv2emit/edition_drift.py`):** passes **28/28** real host-compiler edition checks across `math_guard.bv2.json` and `kernel_mmio_guard.bv2` (`C99/C11/C17/C23` + freestanding `-ffreestanding -nostdlib`, `Rust 2021/2024` + `#![no_std]` `-D warnings`, `Java 17/21/25` `-Xlint:all -Werror`), plus `rs_shard_guard.bv2`, `asym_uplink_guard.bv2`, and 5 Whitepaper v5/v6 pure guards (`fair_fee_guard.bv2`, `kv_batch_intensity.bv2`, `mttdl_guard.bv2`, `root_budget_guard.bv2`, `wear_tbw_guard.bv2`; **`20/20` tests**, `1,023+` fuzz/negative checks, `CWE-93` `\Z` + non-dict hardened).
 
 ---
 
