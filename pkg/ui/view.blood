@@ -3259,7 +3259,8 @@ pub fn View.system_symbol_styled<Msg>(mut v: ui.View<Msg>, key: str, symbol: str
 /// button activation, `Escape` selection collapse, and caret keys on non-editable text). Claimed
 /// field keys are unmodified or shifted `Space` and non-function-key `Char`, `ui.edit_key` move,
 /// delete, select-all, paste, undo, and redo, copy and cut when text is selected, unmodified or
-/// shifted `Up`/`Down` on macOS (single-line fields only), and on `View.editor` also
+/// shifted `Up`/`Down` on all OSes for `View.editor` and on macOS for single-line fields, and on
+/// `View.editor` also
 /// `Enter`/`Shift+Enter` and document-edge chords (`Cmd+Up`/`Down` on macOS, `Ctrl+Home`/`End`
 /// elsewhere, with or without `Shift`); empty-selection copy and cut fall through to `View.key`.
 /// Window/scope shortcuts are
@@ -3318,6 +3319,7 @@ pub const MARK_FOCUS_REQ: u8 = 9u8
 pub const MARK_PANE_TITLE: u8 = 10u8
 pub const MARK_LOCALE: u8 = 11u8
 pub const MARK_LABEL: u8 = 12u8
+priv const MARK_CURSOR: u8 = 13u8
 
 /// What `View.describe` said about node `node`: its flags, and a value of `value_len` bytes
 /// of `Decl.bytes` from `value_at`.
