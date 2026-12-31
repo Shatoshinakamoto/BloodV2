@@ -256,6 +256,8 @@ def emit(doc: dict[str, Any], lang: str) -> str:
     if lang == "rust":
         for fn in doc["functions"]:
             ps = ", ".join(f"{_mangle_var(p['name'], lang)}: i64" for p in fn["params"])
+            if fn["name"] != entry["function"]:
+                lines.append("#[allow(dead_code)]")
             lines.append(f"fn {fn['name']}({ps}) -> i64 {{")
             for req in fn.get("requires", []):
                 cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
@@ -288,7 +290,8 @@ def emit(doc: dict[str, Any], lang: str) -> str:
         lines.extend(["#include <stdint.h>", "#include <stdio.h>", "#include <stdlib.h>"])
         for fn in doc["functions"]:
             ps = ", ".join(f"int64_t {_mangle_var(p['name'], lang)}" for p in fn["params"])
-            lines.append(f"static int64_t {fn['name']}({ps}) {{")
+            qual = "static inline" if fn["name"] != entry["function"] else "static"
+            lines.append(f"{qual} int64_t {fn['name']}({ps}) {{")
             for req in fn.get("requires", []):
                 cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
                 lines.append(f'    if (!({cond})) {{ fprintf(stderr, "requires violated\\n"); exit(1); }}')
@@ -317,7 +320,8 @@ def emit(doc: dict[str, Any], lang: str) -> str:
         lines.extend(["#include <cstdint>", "#include <iostream>", "#include <stdexcept>"])
         for fn in doc["functions"]:
             ps = ", ".join(f"std::int64_t {_mangle_var(p['name'], lang)}" for p in fn["params"])
-            lines.append(f"static std::int64_t {fn['name']}({ps}) {{")
+            qual = "[[maybe_unused]] static" if fn["name"] != entry["function"] else "static"
+            lines.append(f"{qual} std::int64_t {fn['name']}({ps}) {{")
             for req in fn.get("requires", []):
                 cond = f"{_fmt_expr(req['left'], lang)} {req['op']} {_fmt_expr(req['right'], lang)}"
                 lines.append(f'    if (!({cond})) {{ throw std::invalid_argument("requires violated"); }}')

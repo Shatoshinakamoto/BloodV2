@@ -65,6 +65,37 @@ class EditionDriftTest(unittest.TestCase):
             self.assertEqual(receipt["failed"], 0, msg=f"{mod_name}: {json.dumps(receipt, indent=2)}")
             self.assertGreaterEqual(receipt["passed"], 18)
 
+    def test_multi_fn_module_passes_strict_unused_checks(self) -> None:
+        editions = json.loads(DEFAULT_EDITIONS.read_text(encoding="utf-8"))
+        doc = {
+            "schema": "bloodv2.ir.v1",
+            "module": "multi_fn_guard",
+            "functions": [
+                {
+                    "name": "primary_sum",
+                    "params": [{"name": "a", "type": "i64"}, {"name": "b", "type": "i64"}],
+                    "return_type": "i64",
+                    "needs": [],
+                    "fails": [],
+                    "requires": [],
+                    "body": {"kind": "add", "left": {"kind": "var", "name": "a"}, "right": {"kind": "var", "name": "b"}},
+                },
+                {
+                    "name": "secondary_helper",
+                    "params": [{"name": "x", "type": "i64"}],
+                    "return_type": "i64",
+                    "needs": [],
+                    "fails": [],
+                    "requires": [],
+                    "body": {"kind": "mul", "left": {"kind": "var", "name": "x"}, "right": {"kind": "int", "value": 2}},
+                },
+            ],
+            "entry": {"function": "primary_sum", "args": [20, 22]},
+        }
+        receipt = run_drift_matrix(doc, editions)
+        self.assertEqual(receipt["failed"], 0, msg=json.dumps(receipt, indent=2))
+        self.assertGreaterEqual(receipt["passed"], 18)
+
 
 if __name__ == "__main__":
     unittest.main()
