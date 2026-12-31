@@ -21,6 +21,16 @@
       ]
     },
     {
+      "lang": "cpp",
+      "compiler": "clang++",
+      "editions": [
+        { "id": "cpp17", "flags": ["-std=c++17", "-Wall", "-Wextra", "-Wpedantic", "-Werror"] },
+        { "id": "cpp20", "flags": ["-std=c++20", "-Wall", "-Wextra", "-Wpedantic", "-Werror"] },
+        { "id": "cpp23", "flags": ["-std=c++23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"] },
+        { "id": "cpp26", "flags": ["-std=c++26", "-Wall", "-Wextra", "-Wpedantic", "-Werror"] }
+      ]
+    },
+    {
       "lang": "rust",
       "compiler": "rustc",
       "editions": [

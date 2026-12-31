@@ -45,6 +45,7 @@ def run_drift_matrix(ir_doc: dict[str, Any], editions_doc: dict[str, Any]) -> di
             ext = {
                 "c": ".c",
                 "c_freestanding": ".c",
+                "cpp": ".cpp",
                 "rust": ".rs",
                 "rust_nostd": ".rs",
                 "java": ".java",
@@ -61,7 +62,7 @@ def run_drift_matrix(ir_doc: dict[str, Any], editions_doc: dict[str, Any]) -> di
                     continue
                 flags = list(ed["flags"])
                 cmd = [compiler_path, *flags, str(src_path)]
-                if lang in ("c", "rust"):
+                if lang in ("c", "cpp", "rust"):
                     out_bin = d / f"{eid}.exe"
                     cmd.extend(["-o", str(out_bin)])
                 elif lang == "c_freestanding":

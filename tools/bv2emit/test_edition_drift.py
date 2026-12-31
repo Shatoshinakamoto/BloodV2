@@ -29,7 +29,7 @@ class EditionDriftTest(unittest.TestCase):
         for doc in (json.loads(MATH_JSON.read_text(encoding="utf-8")), parse_bv2(KERNEL_BV2.read_text(encoding="utf-8"))):
             receipt = run_drift_matrix(doc, editions)
             self.assertEqual(receipt["failed"], 0, msg=json.dumps(receipt, indent=2))
-            self.assertGreaterEqual(receipt["passed"], 14)
+            self.assertGreaterEqual(receipt["passed"], 18)
 
     def test_rs_shard_guard_parses_and_passes_all_installed_editions(self) -> None:
         editions = json.loads(DEFAULT_EDITIONS.read_text(encoding="utf-8"))
@@ -40,7 +40,7 @@ class EditionDriftTest(unittest.TestCase):
         self.assertGreaterEqual(len(doc["functions"][0].get("requires", [])), 8)
         receipt = run_drift_matrix(doc, editions)
         self.assertEqual(receipt["failed"], 0, msg=json.dumps(receipt, indent=2))
-        self.assertGreaterEqual(receipt["passed"], 14)
+        self.assertGreaterEqual(receipt["passed"], 18)
 
     def test_asym_uplink_guard_parses_and_passes_all_installed_editions(self) -> None:
         editions = json.loads(DEFAULT_EDITIONS.read_text(encoding="utf-8"))
@@ -52,7 +52,7 @@ class EditionDriftTest(unittest.TestCase):
         self.assertEqual(doc["entry"], {"function": "safe_uplink_headroom_mbps", "args": [300, 30, 15]})
         receipt = run_drift_matrix(doc, editions)
         self.assertEqual(receipt["failed"], 0, msg=json.dumps(receipt, indent=2))
-        self.assertGreaterEqual(receipt["passed"], 14)
+        self.assertGreaterEqual(receipt["passed"], 18)
 
     def test_whitepaper_v5_guards_pass_all_installed_editions(self) -> None:
         editions = json.loads(DEFAULT_EDITIONS.read_text(encoding="utf-8"))
@@ -63,7 +63,7 @@ class EditionDriftTest(unittest.TestCase):
             self.assertEqual(doc["functions"][0]["fails"], [])
             receipt = run_drift_matrix(doc, editions)
             self.assertEqual(receipt["failed"], 0, msg=f"{mod_name}: {json.dumps(receipt, indent=2)}")
-            self.assertGreaterEqual(receipt["passed"], 14)
+            self.assertGreaterEqual(receipt["passed"], 18)
 
 
 if __name__ == "__main__":
