@@ -32,7 +32,59 @@ priv const VIEW_COPY_FORMS: str = "`.to_owned()` on a `view`, `.to_vec()` on a `
 
 /// A kept view names the local and lender it carries and the spelling that keeps it legal
 /// (Pain #150: "borrowed view" alone named neither the value nor its lender).
-priv fn view_escapes_hint(d: blood.Diag, pres: Option<blood.Presentation>) -> str {
+/// Shorten a qualified type name to its bare identifier when `pres` is in the same namespace
+/// (including methods on that type, such as `p.Token.into_text`). Returns `(spelling, same_ns)`.
+priv fn local_type_spelling(full: str, pres: Option<blood.Presentation>) -> (str, bool) {
+    let .Some(dot) = (try std.text.rfind(full, ".")).ok() else { return (full.clone(), true) }
+    let ns = full[0..dot]
+    let bare = full[dot + 1..full.len()]
+    if pres is .Some(p) && (try std.text.rfind(p.name, ".")).ok() is .Some(pdot) {
+        let owner = p.name[0..pdot]
+        if owner == ns || owner == full { return (bare.clone(), true) }
+        return (full.clone(), false)
+    }
+    (bare.clone(), true)
+}
+
+/// Hint for a `ViewEscapes` caused by reading a field out of an owned, intact `linear struct`.
+priv fn linear_field_escape_hint(
+    d: blood.Diag,
+    lender: Option<u64>,
+    lf: blood.drive_core.LinearFieldCause,
+    names: blood.drive_core.SlotNames,
+) -> str {
+    let (nested, multi) = match lf.shape {
+        .Single => (false, false)
+        .Multi => (false, true)
+        .NestedSingle => (true, false)
+        .NestedMulti => (true, true)
+    }
+    let pat = if multi { "${lf.field}, .." } else { lf.field.clone() }
+    let other = if multi { ", binding any other `linear` fields to consume them" } else { "" }
+    let .Some(full) = first_def_name(d, names) else {
+        let head = "a `linear struct` cannot be partially moved through field access"
+        return "$head: destructure it to consume the shell (binding `${lf.field}`$other)"
+    }
+    let (ty, same_ns) = local_type_spelling(full, names.pres)
+    let rhs: str = if nested {
+        "..."
+    } else if lender is .Some(n) && raw_local_name(n, names.pres) is .Some(nm) && nm != "_" {
+        nm
+    } else {
+        "..."
+    }
+    let head = "`$ty` is a `linear struct` and cannot be partially moved through field access"
+    let form = "`let $ty { $pat } = $rhs`"
+    if !same_ns {
+        let tail = "or call a consuming function on it"
+        return "$head: destructure it in its defining namespace ($form$other), $tail"
+    }
+    let what = if nested { "that field to consume its shell" } else { "it to consume the shell" }
+    "$head: destructure $what ($form$other)"
+}
+
+priv fn view_escapes_hint(d: blood.Diag, names: blood.drive_core.SlotNames) -> str {
+    let pres = names.pres
     let word = hint_word(d)
     let cause = blood.drive_core.decode_access_cause(d)
     if word != "" && word != "borrowed view" && !blood.drive_core.is_access_cause_tag(word) {
@@ -50,9 +102,24 @@ priv fn view_escapes_hint(d: blood.Diag, pres: Option<blood.Presentation>) -> st
         let from = match len { Option.Some(l) => " borrowed from ${blood.drive_core.cause_local_word(cause, l, pres)}", Option.None => " the loop borrows" }
         return "$held$from: keep an owned clone instead (`$bname.clone()`, or a clone of the part kept); `move $bname` moves only the borrow"
     }
+    if cause.linear_field is .Some(lf) {
+        return linear_field_escape_hint(d, len, lf, names)
+    }
     if par is Option.Some(p) {
-        let pname = raw_local_name(p, pres) ?? "<parameter>"
         let pword = blood.drive_core.cause_local_word(cause, p, pres)
+        if cause.move_param {
+            let why = "$pword is already a `move` parameter, so a view of it cannot escape"
+            let fix = "return an owned value instead, or keep an owned copy ($VIEW_COPY_FORMS)"
+            let remedy = "$why via `from`; $fix"
+            return match loc {
+                .Some(l) if l != p => {
+                    let lw = blood.drive_core.cause_local_word(cause, l, pres)
+                    "$lw holds a view of $pword past its scope: $remedy"
+                }
+                _ => "the view borrows $pword past its scope: $remedy"
+            }
+        }
+        let pname = raw_local_name(p, pres) ?? "<parameter>"
         let remedy = "return `-> view T from { $pname }` to hand it back, keep an owned copy ($VIEW_COPY_FORMS), or take `move` if the caller can give it up"
         return match loc {
             Option.Some(l) if l != p => "${blood.drive_core.cause_local_word(cause, l, pres)} holds a view of $pword past its lender: $remedy"
@@ -334,7 +401,7 @@ priv fn linear_not_consumed_hint(d: blood.Diag, pres: Option<blood.Presentation>
 /// it did not earn.
 pub fn diag_hint(d: blood.Diag, names: blood.drive_core.SlotNames) -> str {
     match d.code {
-        blood.Code.ViewEscapes => view_escapes_hint(d, names.pres)
+        blood.Code.ViewEscapes => view_escapes_hint(d, names)
         blood.Code.ServiceWiring => service_wiring_hint(d, names)
         blood.Code.LayerServiceMismatch => layer_service_mismatch_hint(d, names)
         blood.Code.ConventionMismatch => convention_mismatch_hint(d, names.pres)
