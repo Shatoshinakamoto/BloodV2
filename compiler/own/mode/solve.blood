@@ -234,7 +234,7 @@ priv struct ModeIndex {
     priv has_edge_args: bool
     priv use_read_dst: Vec<u32>
     priv use_can_take_dead: Vec<bool>
-    priv linear_blocked_uses: Vec<u32>
+    priv linear_blocked_uses: Vec<u32> = []
     priv use_const_elem: Vec<bool>
     priv use_cell_copy: Vec<bool>
     priv use_is_impl_copy: Vec<bool>

@@ -249,66 +249,12 @@ priv fn check_escape_why_at(
     let local = if raw_local is Option.Some && raw_local == lender { Option<u32>.None } else { raw_local }
     Why.Escape { local, lender, borrow_op: flow.loans.metas[li].site, binder, sink }
 }
-/// Marks every `Op.ScopeEnd` followed only by `Op.ScopeEnd` ops, join-temp `Fill`/`Read` copies
-/// forwarding the returned temp, and `Term.Goto` edges into such blocks before `Term.Return`, in
-/// one reverse-RPO pass.
-priv fn check_trailing_return_scopes(g: blood.cfg.Cfg, mode: ModeResult) -> Vec<bool> {
-    let nb = g.blocks.rows.len()
-    let no = g.ops.rows.len()
-    let ret_temp: Vec<Option<blood.cfg.TempId>> = Vec.filled(nb, .None)
-    let ret_scopes = Vec.filled(no, false)
-    let r = mode.rpo.order.len()
-    while r > 0 {
-        r = r - 1
-        let bi = blood.Ordinal.index(mode.rpo.order[r])
-        if bi >= nb { continue }
-        let blk = g.blocks.rows[bi]
-        let want_opt: Option<blood.cfg.TempId> = match blk.term {
-            blood.cfg.Term.Return { value } => .Some(value)
-            blood.cfg.Term.Goto { to } => {
-                let ti = blood.Ordinal.index(to)
-                if ti < nb { ret_temp[ti] } else { .None }
-            }
-            _ => .None
-        }
-        let .Some(want) = want_opt else { continue }
-        let k = blk.ops.len()
-        let only_tail = true
-        while k > 0 {
-            k = k - 1
-            let oi = blood.Ordinal.index(blk.ops[k])
-            if oi >= no { only_tail = false; break }
-            match g.ops.rows[oi] {
-                blood.cfg.Op.ScopeEnd => ret_scopes[oi] = true
-                blood.cfg.Op.Fill { dst, src } if mode_whole_temp(g, dst) == .Some(want) => {
-                    want = src
-                }
-                blood.cfg.Op.Read { dst, site } if dst == want => {
-                    let ui = blood.Ordinal.index(site)
-                    if ui < g.uses.rows.len()
-                        && mode_whole_temp(g, g.uses.rows[ui].place) is .Some(src)
-                    {
-                        want = src
-                    } else {
-                        only_tail = false
-                        break
-                    }
-                }
-                _ => { only_tail = false; break }
-            }
-        }
-        if only_tail { ret_temp[bi] = .Some(want) }
-    }
-    ret_scopes
-}
 /// Attaches `linear_place` to body-local `ViewEscapes` diagnostics whose borrow was left as
 /// `Release.Read` solely by `place_crosses_linear` and whose sink does not require a reference.
 priv fn check_tag_linear_escapes(
     g: blood.cfg.Cfg, d: BodyDomains, mode: ModeResult, mut out: CheckResult,
 ) {
     let ret_holds_ref = sg_holds_ref(d, g.header.ret)
-    let ret_scopes: Vec<bool> = []
-    let ret_scopes_ready = false
     for di in 0..out.diags.len() {
         if !(out.diags[di].code is .ViewEscapes) || out.diags[di].from_closure is .Some {
             continue
@@ -318,21 +264,7 @@ priv fn check_tag_linear_escapes(
         match sink {
             .Other => continue
             .Return => if ret_holds_ref { continue }
-            .ScopeEnd { op } => {
-                if local is .Some(h) && h.to_u64() < g.locals.rows.len()
-                    && sg_holds_ref(d, g.locals.rows[h.to_u64()].ty)
-                {
-                    continue
-                }
-                if ret_holds_ref {
-                    if !ret_scopes_ready {
-                        ret_scopes = check_trailing_return_scopes(g, mode)
-                        ret_scopes_ready = true
-                    }
-                    let soi = blood.Ordinal.index(op)
-                    if soi < ret_scopes.len() && ret_scopes[soi] { continue }
-                }
-            }
+            .ScopeEnd { may_borrow } => if may_borrow { continue }
             .OwnedTake => ()
         }
         let oi = blood.Ordinal.index(borrow_op)
@@ -340,10 +272,16 @@ priv fn check_tag_linear_escapes(
         let site = match g.ops.rows[oi] {
             blood.cfg.Op.Read { dst, site } => {
                 let ti = blood.Ordinal.index(dst)
-                if ti < g.temps.rows.len() && sg_holds_ref(d, g.temps.rows[ti]) { continue }
+                if ti >= g.temps.rows.len() || sg_holds_ref(d, g.temps.rows[ti]) { continue }
                 site
             }
-            blood.cfg.Op.Bind { site, .. } => site
+            blood.cfg.Op.Bind { local: bl, site, .. } => {
+                let bi = blood.Ordinal.index(bl)
+                if bi >= g.locals.rows.len() || sg_holds_ref(d, g.locals.rows[bi].ty) {
+                    continue
+                }
+                site
+            }
             _ => continue
         }
         if !mode_is_linear_blocked_use(mode, site) { continue }

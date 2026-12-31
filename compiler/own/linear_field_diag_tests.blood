@@ -7,6 +7,19 @@ priv fn lfd_has_linear_field(d: blood.Diag) -> bool {
         || blood.drive_core.decode_access_cause(d).linear_field is .Some
 }
 
+priv fn lfd_diag(field: str, shape: u64) -> blood.Diag {
+    blood.Diag {
+        code: .ViewEscapes,
+        site: .Whole,
+        args: [
+            .Word("borrowed view"), .Word("lender"), .Num(0),
+            .Word("linear_field"), .Word(field.clone()),
+            .Word("linear_field_shape"), .Num(shape),
+            .Def(blood.SlotPath { slots: [0u16] }),
+        ],
+    }
+}
+
 priv fn lfd_render(d: blood.Diag, pres: blood.Presentation) -> (str, str) {
     let names = blood.drive_core.slot_names_of(.Some(pres.clone()))
     let row = blood.drive_core.diag_row(.Rejected { diags: [d.clone()] }, names)
@@ -27,15 +40,29 @@ test "view_escapes explains linear struct destructuring and skips move hint on m
         pub struct Session { id: u64 }
         pub linear struct Session.Tok { text: str }
         pub fn peek(x: str) -> u64 { 0 }
+        pub fn peek_v(x: view str) -> u64 { 0 }
+        pub fn inspect(x: Held) -> u64 { 0 }
         """
     let ns = blood.resolve.spec_names([
         "p.Token", "p.Pair", "p.Plain", "p.Outer", "p.Wrap", "p.Holder",
-        "p.Held", "p.Lexer", "p.Session", "p.Session.Tok", "p.peek", "std.Option",
+        "p.Held", "p.Lexer", "p.Session", "p.Session.Tok",
+        "p.peek", "p.peek_v", "p.inspect", "std.Option",
     ])
     let inner_esc = "fn bad() -> view str { let s = { let t = Token { text: \"hi\" }; t.text };"
     let inner_esc_fn = "${inner_esc} let _ = peek(s); \"ok\" }"
-    let held_if = "fn bad(b: bool) -> Held { if b { let t = Token { text: \"hi\" };"
-    let held_if_fn = "${held_if} let s = t.text; Held { w: s } } else { Held { w: \"ok\" } } }"
+    let held_blk = "{ let t = Token { text: \"hi\" }; let s = t.text; Held { w: s } }"
+    let held_if_fn = "fn bad(b: bool) -> Held { if b ${held_blk} else { Held { w: \"ok\" } } }"
+    let held_let_fn = "fn bad() -> u64 { let h = ${held_blk}; inspect(h) }"
+    let held_opt_fn = "fn bad() -> Option<Held> { .Some(${held_blk}) }"
+    let held_arg_fn = "fn bad() -> u64 { inspect(${held_blk}) }"
+    let held_out = "fn bad() -> u64 { let h = Held { w: \"ok\" };"
+    let held_out_body = "{ let t = Token { text: \"hi\" }; let s = t.text; h = Held { w: s } };"
+    let held_out_fn = "${held_out} ${held_out_body} inspect(h) }"
+    let view_blk = "{ let t = Token { text: \"hi\" }; let s = t.text; s }"
+    let view_let_fn = "fn bad() -> u64 { let v: view str = ${view_blk}; peek_v(v) }"
+    let held_w_fn = "fn bad() -> u64 { let h = Held { w: ${view_blk} }; inspect(h) }"
+    let dead_held = "fn bad() -> str { let t = Token { text: \"hi\" }; let s = t.text;"
+    let dead_held_fn = "${dead_held} let _ = inspect(Held { w: s }); s }"
     // (tag, fn_decl, want_msg, want_hint, forbid_hint, expect_move_param)
     let cases: Vec<(str, str, str, str, str, bool)> = [
         ("tok_plain", "fn bad(move t: Token) -> str { t.text }",
@@ -53,10 +80,12 @@ test "view_escapes explains linear struct destructuring and skips move hint on m
         ("tok_local", "fn bad() -> str { let t = Token { text: \"hi\" }; t.text }",
             "cannot partially move field `text` out of a `linear struct`",
             "`let Token { text } = t`", "take `move`", false),
-        ("tok_inner_esc",
-            inner_esc_fn,
+        ("tok_inner_esc", inner_esc_fn,
             "cannot partially move field `text` out of a `linear struct`",
             "`let Token { text } = t`", "defining namespace", false),
+        ("tok_dead_held_ret", dead_held_fn,
+            "cannot partially move field `text` out of a `linear struct`",
+            "`let Token { text } = t`", "take `move`", false),
         ("tok_method", "fn Token.bad(move t: Token) -> str { t.text }",
             "cannot partially move field `text` out of a `linear struct`",
             "`let Token { text } = t`", "defining namespace", true),
@@ -97,9 +126,13 @@ test "view_escapes explains linear struct destructuring and skips move hint on m
         ("tok_held_local",
             "fn bad() -> Held { let t = Token { text: \"hi\" }; let s = t.text; Held { w: s } }",
             "borrowed view", "local `t`", "destructure", false),
-        ("tok_held_if",
-            held_if_fn,
-            "borrowed view", "local `t`", "destructure", false),
+        ("tok_held_if", held_if_fn, "borrowed view", "local `t`", "destructure", false),
+        ("tok_held_block_let", held_let_fn, "borrowed view", "local `t`", "destructure", false),
+        ("tok_held_opt_some", held_opt_fn, "borrowed view", "local `t`", "destructure", false),
+        ("tok_held_call_arg", held_arg_fn, "borrowed view", "local `t`", "destructure", false),
+        ("tok_held_outer_assign", held_out_fn, "borrowed view", "local `t`", "destructure", false),
+        ("tok_view_block_let", view_let_fn, "borrowed view", "local `t`", "destructure", false),
+        ("tok_held_field_blk", held_w_fn, "borrowed view", "local `t`", "destructure", false),
         ("tok_mut_param_held",
             "fn bad(move t: Token, mut out: Held) { let s = t.text; out = Held { w: s } }",
             "borrowed view", "already a `move` parameter", "destructure", true),
@@ -161,7 +194,6 @@ test "view_escapes explains linear struct destructuring and skips move hint on m
 }
 
 test "view_escapes move_param and linear_field payloads never leak raw tags without borrow_expr" {
-    let slot0 = blood.SlotPath { slots: [0u16] }
     let d_mp = blood.Diag {
         code: .ViewEscapes,
         site: .Whole,
@@ -188,17 +220,7 @@ test "view_escapes move_param and linear_field payloads never leak raw tags with
     assert msg_bare == "rejected view_escapes: borrowed view"
 
     // Cross-namespace, sibling-method, companion-type, dotted-test-leaf, and root-ns spellings.
-    let d_lf = blood.Diag {
-        code: .ViewEscapes,
-        site: .Whole,
-        args: [
-            .Word("borrowed view"),
-            .Word("lender"), .Num(0),
-            .Word("linear_field"), .Word("text"),
-            .Word("linear_field_shape"), .Num(1),
-            .Def(slot0.clone()),
-        ],
-    }
+    let d_lf = lfd_diag("text", 1)
     let pres_x = blood.Presentation { name: "q.take", docs: "", locals: ["t"], slots: ["p.Token"] }
     let (msg_x, hint_x) = lfd_render(d_lf, pres_x)
     let want_x = "cannot partially move field `text` out of a `linear struct`"
@@ -239,25 +261,11 @@ test "view_escapes move_param and linear_field payloads never leak raw tags with
     assert hint_w.contains("`let Token { text } = ...`")
 
     // Resolved nested shapes say "that field" and avoid naming the non-linear outer local.
-    let d_ns = blood.Diag {
-        code: .ViewEscapes, site: .Whole,
-        args: [
-            .Word("borrowed view"), .Word("lender"), .Num(0),
-            .Word("linear_field"), .Word("text"),
-            .Word("linear_field_shape"), .Num(3), .Def(slot0.clone()),
-        ],
-    }
+    let d_ns = lfd_diag("text", 3)
     let pres_n = blood.Presentation { name: "p.f", docs: "", locals: ["w"], slots: ["p.Token"] }
     let (_, hint_n) = lfd_render(d_ns, pres_n)
     assert hint_n.contains("that field to consume its shell (`let Token { text } = ...`)")
-    let d_nm = blood.Diag {
-        code: .ViewEscapes, site: .Whole,
-        args: [
-            .Word("borrowed view"), .Word("lender"), .Num(0),
-            .Word("linear_field"), .Word("a"),
-            .Word("linear_field_shape"), .Num(4), .Def(slot0),
-        ],
-    }
+    let d_nm = lfd_diag("a", 4)
     let pres_nm = blood.Presentation { name: "p.f", docs: "", locals: ["w"], slots: ["p.Pair"] }
     let (_, hint_nm) = lfd_render(d_nm, pres_nm)
     assert hint_nm.contains("`let Pair { a, .. } = ...`")
@@ -310,7 +318,7 @@ test "view_escapes linear_field skips opened roots and leaves many view returns 
     assert pd_tag_num(opened[0].args, "linear_field_shape") == .Some(3u64)
     assert opened[0].args.any({ a => a is .Word { text } && text == "text" })
 
-    // Many distinct early returns of `view str` never tag `linear_field` or scan per diagnostic.
+    // Many distinct early returns of `view str` all report `view_escapes` without `linear_field`.
     let body = "namespace p\npub linear struct Token { text: str }\n"
     body = "${body}fn bad(move t: Token, i: u64) -> view str {\n"
     for k in 0..24 {
