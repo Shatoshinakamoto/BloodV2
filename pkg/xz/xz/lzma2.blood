@@ -1447,72 +1447,57 @@ priv fn lzma_decode_chunk_partial_lookahead_progress(
     p
 }
 
+@derive(Copy, Eq)
+priv enum LzmaRollback {
+    Discard,
+    Restore,
+    Reset,
+}
+
+priv fn lzma_decode_chunk_try(
+    mut state: LzmaDecoderState,
+    src: [u8],
+    unpack_size: u64,
+    pos_origin: u64,
+    cap_limit: u64,
+) -> Result<(), Error> {
+    try {
+        .Ok(lzma_decode_chunk(
+            src, 0u64, src.len(), unpack_size, 0u64, pos_origin, cap_limit,
+            mut state.probs, mut state.st, mut state.work)?)
+    } catch { e => .Err { error: e } }
+}
+
 /// Runs the strict chunk decoder over `state.work`, rolling back output growth on failure
-/// and restoring the probability model only when a partial-output call may retry with the
-/// corrupt-chunk fallback: `backup_probs` snapshots the 28 KiB model for `.Keep` chunks,
-/// while `reinit_probs` re-runs the shared state reset for chunks that already reset state.
-/// Strict callers pass both false because a failed chunk is terminal.
+/// and restoring the probability model according to `rollback`: `Restore` snapshots the
+/// 28 KiB model for `.Keep` chunks, `Reset` re-runs the shared state reset for chunks that
+/// already reset state, and `Discard` skips restoration for terminal strict failures.
 priv fn lzma_decode_chunk_attempt(
     mut state: LzmaDecoderState,
     src: [u8],
     unpack_size: u64,
     pos_origin: u64,
     cap_limit: u64,
-    backup_probs: bool,
-    reinit_probs: bool,
+    rollback: LzmaRollback,
 ) -> Result<(), Error> {
     let old_len: u64 = state.work.len()
-    let old_total: u64 = state.total
-    if backup_probs {
-        let prob_backup: [u16; 14336] = state.probs.probs
-        let dec: Result<(), Error> = try {
-            .Ok(lzma_decode_chunk(
-                src, 0u64, src.len(), unpack_size, 0u64, pos_origin, cap_limit,
-                mut state.probs, mut state.st, mut state.work)?)
-        } catch { e => .Err { error: e } }
-        match dec {
-            .Ok { value: _ } => {
-                if state.work.len() == old_len + unpack_size {
-                    .Ok { value: () }
-                } else {
-                    state.work.truncate(old_len)
-                    state.total = old_total
-                    state.probs.probs = prob_backup
-                    .Err { error: Error.Corrupt }
-                }
-            },
-            .Err { error: e } => {
-                state.work.truncate(old_len)
-                state.total = old_total
-                state.probs.probs = prob_backup
-                .Err { error: e }
-            },
+    if rollback is .Restore {
+        let backup: [u16; 14336] = state.probs.probs
+        let r: Result<(), Error> = lzma_decode_chunk_try(
+            mut state, src, unpack_size, pos_origin, cap_limit)
+        if r.is_err() {
+            state.work.truncate(old_len)
+            state.probs.probs = backup
         }
-    } else {
-        let dec: Result<(), Error> = try {
-            .Ok(lzma_decode_chunk(
-                src, 0u64, src.len(), unpack_size, 0u64, pos_origin, cap_limit,
-                mut state.probs, mut state.st, mut state.work)?)
-        } catch { e => .Err { error: e } }
-        match dec {
-            .Ok { value: _ } => {
-                if state.work.len() == old_len + unpack_size {
-                    .Ok { value: () }
-                } else {
-                    state.work.truncate(old_len)
-                    state.total = old_total
-                    if reinit_probs { lzma2_reset_state(mut state.probs, mut state.st) }
-                    .Err { error: Error.Corrupt }
-                }
-            },
-            .Err { error: e } => {
-                state.work.truncate(old_len)
-                state.total = old_total
-                if reinit_probs { lzma2_reset_state(mut state.probs, mut state.st) }
-                .Err { error: e }
-            },
-        }
+        return r
     }
+    let r: Result<(), Error> = lzma_decode_chunk_try(
+        mut state, src, unpack_size, pos_origin, cap_limit)
+    if r.is_err() {
+        state.work.truncate(old_len)
+        if rollback is .Reset { lzma2_reset_state(mut state.probs, mut state.st) }
+    }
+    r
 }
 
 priv fn lzma_append_stored_history_limited(

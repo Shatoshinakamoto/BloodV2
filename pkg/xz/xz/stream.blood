@@ -741,12 +741,13 @@ priv fn stream_handle_block_data(
                             chunk_slack,
                             LZMA2_MAX_UNPACK,
                         )
-                        let keep_probs: bool = d.lz_reset is .Keep
+                        let rollback: LzmaRollback = if partial_output {
+                            if d.lz_reset is .Keep { .Restore } else { .Reset }
+                        } else {
+                            .Discard
+                        }
                         let dec: Result<(), Error> = lzma_decode_chunk_attempt(
-                            mut d.lz, d.lz_payload.view_of(), unpack, origin, work_cap_limit,
-                            partial_output && keep_probs,
-                            partial_output && !keep_probs,
-                        )
+                            mut d.lz, d.lz_payload.view_of(), unpack, origin, work_cap_limit, rollback)
                         match dec {
                             .Ok { value: _ } => {
                                 d.lz.total = old_total + unpack

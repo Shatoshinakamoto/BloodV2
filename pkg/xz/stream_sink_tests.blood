@@ -1765,6 +1765,35 @@ test "stored chunk exceeding declared usz recovers prefix across cuts and sink" 
     assert StreamDecoder.consumed(dp) == payload_start + 10u64
     assert dp.lz_remaining == 0u64 && dp.lz_mode is .Control && !dp.lz_deferred
 
+    // Partial feed stops mid-prefix in .UszOverrun; strict feed (extra or empty) and finish
+    // both report SizeMismatch and clear the salvage marker.
+    let cut_p: u64 = payload_start + 5u64
+    let d_pf: StreamDecoder = StreamDecoder.new(opts)
+    let o_pf: Vec<u8> = Vec.new<u8>()
+    let n_pf: u64 = StreamDecoder.feed_partial(mut d_pf, stream.view_of()[0u64..cut_p], mut o_pf)?
+    assert n_pf == 5u64 && std.bytes.eq(o_pf.view_of(), want[0u64..5u64])
+    assert d_pf.lz_salvage is .UszOverrun && d_pf.lz_remaining == 5u64
+    assert d_pf.lz_mode is .StoredData
+    let r_pf: Result<u64, Error> = sd_try_feed(
+        mut d_pf, stream.view_of()[cut_p..cut_p + 1u64], mut o_pf)
+    assert r_pf is .Err(.SizeMismatch) && d_pf.failed && d_pf.lz_salvage is .Normal
+    assert StreamDecoder.consumed(d_pf) == cut_p
+
+    let d_pe: StreamDecoder = StreamDecoder.new(opts)
+    let o_pe: Vec<u8> = Vec.new<u8>()
+    let _: u64 = StreamDecoder.feed_partial(mut d_pe, stream.view_of()[0u64..cut_p], mut o_pe)?
+    assert d_pe.lz_salvage is .UszOverrun
+    let empty: [u8; 0] = []
+    let r_pe: Result<u64, Error> = sd_try_feed(mut d_pe, empty, mut o_pe)
+    assert r_pe is .Err(.SizeMismatch) && d_pe.failed && d_pe.lz_salvage is .Normal
+
+    let d_pfin: StreamDecoder = StreamDecoder.new(opts)
+    let o_pfin: Vec<u8> = Vec.new<u8>()
+    let _: u64 = StreamDecoder.feed_partial(mut d_pfin, stream.view_of()[0u64..cut_p], mut o_pfin)?
+    assert d_pfin.lz_salvage is .UszOverrun
+    let r_pfin: Result<StreamDecoder.Summary, Error> = sd_try_finish(move d_pfin)
+    assert r_pfin is .Err(.SizeMismatch)
+
     let cut: u64 = data_start
     while cut <= stream.len() {
         let d: StreamDecoder = StreamDecoder.new(opts)
@@ -1883,6 +1912,31 @@ test "stored chunk exceeding declared usz recovers prefix across cuts and sink" 
     let fstream: Vec<u8> = sd_assemble_none(blocks.view_of())
     let fds: u64 = sd_data_start(fstream)
     sd_stored_usz_check(fstream, want[0u64..10u64], 10u64, fds + 13u64)
+}
+
+test "partial usz overrun caps work growth at declared usz" {
+    let opts: Options = Options {}
+    let first: Vec<u8> = sd_pattern(4096u64)
+    first[4095u64] = 0u8
+    let second: Vec<u8> = sd_pattern(64u64)
+    let chunk: Vec<u8> = sd_literal_compressed_payload(second.view_of())
+    assert chunk[0u64] == 0xe0u8
+    chunk[0u64] = 0xc0u8
+    let payload: Vec<u8> = Vec.new<u8>()
+    sd_push_stored_chunk(mut payload, 1u8, first.view_of())
+    payload.push_bytes(chunk.view_of())
+    payload.push(0u8)
+    let stream: Vec<u8> = sd_build_unsized(
+        0x80u8, false, 0u64, true, 4144u64, 0u8, payload.view_of())
+    let d: StreamDecoder = StreamDecoder.new(opts)
+    let out: Vec<u8> = Vec.new<u8>()
+    let r: Result<u64, Error> = sd_try_feed_partial(mut d, stream.view_of(), mut out)
+    assert r is .Err(.SizeMismatch) && d.failed
+    assert d.lz.work.cap() == 4144u64
+    let want: Vec<u8> = Vec.with_capacity_u8(4144u64)
+    want.push_bytes(first.view_of())
+    want.push_bytes(second.view_of()[0u64..48u64])
+    assert out.len() == 4144u64 && std.bytes.eq(out.view_of(), want.view_of())
 }
 
 test "stored zero usz prefix waits for one byte and zero csz fails corrupt" {
