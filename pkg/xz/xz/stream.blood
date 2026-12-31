@@ -122,7 +122,6 @@ pub struct StreamDecoder {
     priv lz_reset: LzmaReset,
     priv lz_remaining: u64,
     priv lz_deferred: bool,
-    priv lz_stored_overrun: bool,
     priv lz_payload: Vec<u8>,
     priv scratch: Vec<u8>,
     priv transforms: Vec<Transform>,
@@ -233,7 +232,6 @@ priv fn stream_decoder_new(options: Options) -> StreamDecoder {
         lz_reset: .Keep,
         lz_remaining: 0u64,
         lz_deferred: false,
-        lz_stored_overrun: false,
         lz_payload: Vec.new<u8>(),
         scratch: Vec.new<u8>(),
         transforms: Vec.new<Transform>(),
@@ -499,7 +497,6 @@ priv fn stream_parse_block_header(mut d: StreamDecoder) -> () fails { Error } {
     d.lz_reset = .Keep
     d.lz_remaining = 0u64
     d.lz_deferred = false
-    d.lz_stored_overrun = false
     d.lz_payload.clear()
     d.transforms.clear()
     let ti: u64 = filters.len - 1u64
@@ -585,8 +582,20 @@ priv fn stream_prepare_compressed(mut d: StreamDecoder) -> () fails { Error } {
     if d.lz_payload.cap() < d.lz_comp { d.lz_payload.reserve_u8(d.lz_comp) }
     d.lz_remaining = remaining
     d.lz_deferred = false
-    d.lz_stored_overrun = false
     d.lz_mode = .CompressedData
+}
+
+/// Work-capacity bound for EOF partial chunk decode: dictionary history plus trim slack
+/// and the chunk output budget, capped by the block output limit.
+priv fn stream_partial_work_cap_limit(d: StreamDecoder, cap: u64) -> u64 {
+    let dict: u64 = lzma_state_dict_size(d.lz)
+    let slack: u64 = lzma_stream_trim_slack(dict)
+    let block_limit: u64 = if d.has_usz {
+        d.declared_usz
+    } else {
+        d.options.max_out - d.total_decoded + d.block_decoded
+    }
+    stream_block_work_cap_limit(dict, block_limit, slack, cap)
 }
 
 priv fn stream_corrupt_chunk_fallback(
@@ -604,10 +613,11 @@ priv fn stream_corrupt_chunk_fallback(
         let blk_rem: u64 = d.declared_usz - d.block_decoded
         if cap > blk_rem { cap = blk_rem }
     }
+    let work_cap_limit: u64 = stream_partial_work_cap_limit(d, cap)
     let chunk_data: Vec<u8> = std.mem.replace(mut d.scratch, Vec.new<u8>())
     chunk_data.clear()
     let progress: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
-        mut d.lz, d.lz_payload.view_of(), 0u64, comp, cap, lookahead, mut chunk_data)
+        mut d.lz, d.lz_payload.view_of(), 0u64, comp, cap, work_cap_limit, lookahead, mut chunk_data)
     let res: LzmaPartialResult = progress.result
     d.consumed += progress.consumed
     d.lz_payload.clear()
@@ -622,7 +632,8 @@ priv fn stream_corrupt_chunk_fallback(
     if salvage is .CszOverrun { fail Error.Corrupt }
     if salvage is .UszOverrun { fail Error.SizeMismatch }
     if !res.exact || res.written != unpack {
-        if !res.corrupt && lookahead is .None && res.written < unpack {
+        if !res.corrupt && lookahead is .None && res.written < unpack &&
+            (!d.has_csz || d.block_csz < d.declared_csz) {
             fail Error.Truncated
         }
         fail Error.Corrupt
@@ -630,11 +641,9 @@ priv fn stream_corrupt_chunk_fallback(
     d.lz_mode = .Control
 }
 
-/// Whether a completed stored overrun prefix was bounded by declared uncompressed size
-/// rather than the declared block compressed-size boundary.
-priv fn stream_stored_overrun_usz(d: StreamDecoder) -> bool {
-    d.has_usz && d.block_decoded >= d.declared_usz &&
-        (!d.has_csz || d.block_csz < d.declared_csz)
+/// Maps a stored-chunk overrun salvage kind to the streaming boundary error.
+priv fn stream_stored_overrun_error(salvage: LzmaSalvage) -> Error {
+    if salvage is .UszOverrun { Error.SizeMismatch } else { Error.Corrupt }
 }
 
 priv fn stream_handle_block_data(
@@ -647,11 +656,10 @@ priv fn stream_handle_block_data(
                 // A stored overrun prefix is complete: an extra payload byte confirms the
                 // overrun, while an exact input boundary waits for more input or finish.
                 if at < input.len() {
-                    let usz_overrun: bool = stream_stored_overrun_usz(d)
-                    d.lz_stored_overrun = false
+                    let salvage: LzmaSalvage = d.lz_salvage
+                    d.lz_salvage = .Normal
                     d.lz_mode = .Control
-                    if usz_overrun { fail Error.SizeMismatch }
-                    fail Error.Corrupt
+                    fail stream_stored_overrun_error(salvage)
                 }
                 return at
             }
@@ -674,27 +682,26 @@ priv fn stream_handle_block_data(
             at += take
             d.consumed += take
             d.lz_remaining -= take
-            let overrun_end: bool = d.lz_stored_overrun && d.lz_remaining == 0u64
-            let overrun_usz: bool = overrun_end && stream_stored_overrun_usz(d)
+            let salvage: LzmaSalvage = if d.lz_remaining == 0u64 { d.lz_salvage } else { .Normal }
+            let overrun_end: bool = !(salvage is .Normal)
+            let overrun_usz: bool = salvage is .UszOverrun
             let wait_overrun: bool = overrun_end && overrun_usz && at >= input.len()
             if d.lz_remaining == 0u64 && !wait_overrun {
-                d.lz_stored_overrun = false
+                d.lz_salvage = .Normal
                 d.lz_mode = .Control
             }
             stream_feed_filtered(mut d, part, on_event)
             if d.emit_rejected {
-                if wait_overrun {
-                    d.lz_stored_overrun = false
-                    d.lz_mode = .Control
-                }
+                d.lz_salvage = .Normal
+                if wait_overrun { d.lz_mode = .Control }
                 return at
             }
             if overrun_end {
                 if overrun_usz {
-                    if at < input.len() { fail Error.SizeMismatch }
+                    if at < input.len() { fail stream_stored_overrun_error(salvage) }
                     return at
                 }
-                fail Error.Corrupt
+                fail stream_stored_overrun_error(salvage)
             }
             continue
         }
@@ -722,20 +729,6 @@ priv fn stream_handle_block_data(
                     if d.lz.total >= old_len {
                         let old_total: u64 = d.lz.total
                         let origin: u64 = old_total - old_len
-                        let st_state: u64 = d.lz.st.state
-                        let st_rep0: u64 = d.lz.st.rep0
-                        let st_rep1: u64 = d.lz.st.rep1
-                        let st_rep2: u64 = d.lz.st.rep2
-                        let st_rep3: u64 = d.lz.st.rep3
-                        let st_lc: u64 = d.lz.st.lc
-                        let st_lp: u64 = d.lz.st.lp
-                        let st_pb: u64 = d.lz.st.pb
-                        let st_lit_probs: u64 = d.lz.st.lit_probs
-                        let st_dict_size: u64 = d.lz.st.dict_size
-                        let st_props_set: bool = d.lz.st.props_set
-                        let st_state_set: bool = d.lz.st.state_set
-                        let st_need_dict_reset: bool = d.lz.st.need_dict_reset
-                        let prob_backup: [u16; 14336] = d.lz.probs.probs
                         let chunk_dict: u64 = lzma_state_dict_size(d.lz)
                         let chunk_slack: u64 = lzma_stream_trim_slack(chunk_dict)
                         let work_cap_limit: u64 = stream_block_work_cap_limit(
@@ -748,50 +741,27 @@ priv fn stream_handle_block_data(
                             chunk_slack,
                             LZMA2_MAX_UNPACK,
                         )
-                        let dec: Result<(), Error> = try {
-                            .Ok(lzma_decode_chunk(
-                                d.lz_payload.view_of(), 0u64, comp, unpack, 0u64, origin,
-                                work_cap_limit, mut d.lz.probs, mut d.lz.st, mut d.lz.work)?)
-                        } catch { e => .Err(e) }
-                        let ok_fast: bool = false
+                        let keep_probs: bool = d.lz_reset is .Keep
+                        let dec: Result<(), Error> = lzma_decode_chunk_attempt(
+                            mut d.lz, d.lz_payload.view_of(), unpack, origin, work_cap_limit,
+                            partial_output && keep_probs,
+                            partial_output && !keep_probs,
+                        )
                         match dec {
                             .Ok { value: _ } => {
-                                let new_len: u64 = d.lz.work.len()
-                                if new_len == old_len + unpack {
-                                    d.lz.total = old_total + unpack
-                                    let decoded: [u8] = d.lz.work.view_of()[old_len..new_len]
-                                    d.lz_payload.clear()
-                                    d.block_decoded += unpack
-                                    d.total_decoded += unpack
-                                    d.consumed += comp
-                                    stream_feed_filtered(mut d, decoded, on_event)
-                                    if d.emit_rejected { return at }
-                                    lzma_state_trim_chunk(mut d.lz)
-                                    d.lz_mode = .Control
-                                    ok_fast = true
-                                }
+                                d.lz.total = old_total + unpack
+                                let decoded: [u8] = d.lz.work.view_of()[old_len..old_len + unpack]
+                                d.lz_payload.clear()
+                                d.block_decoded += unpack
+                                d.total_decoded += unpack
+                                d.consumed += comp
+                                stream_feed_filtered(mut d, decoded, on_event)
+                                if d.emit_rejected { return at }
+                                lzma_state_trim_chunk(mut d.lz)
+                                d.lz_mode = .Control
+                                done_fast = true
                             },
                             .Err { error: _ } => (),
-                        }
-                        if ok_fast {
-                            done_fast = true
-                        } else {
-                            d.lz.work.truncate(old_len)
-                            d.lz.st.state = st_state
-                            d.lz.st.rep0 = st_rep0
-                            d.lz.st.rep1 = st_rep1
-                            d.lz.st.rep2 = st_rep2
-                            d.lz.st.rep3 = st_rep3
-                            d.lz.st.lc = st_lc
-                            d.lz.st.lp = st_lp
-                            d.lz.st.pb = st_pb
-                            d.lz.st.lit_probs = st_lit_probs
-                            d.lz.st.dict_size = st_dict_size
-                            d.lz.st.props_set = st_props_set
-                            d.lz.st.state_set = st_state_set
-                            d.lz.st.need_dict_reset = st_need_dict_reset
-                            d.lz.probs.probs = prob_backup
-                            d.lz.total = old_total
                         }
                     }
                 }
@@ -873,43 +843,41 @@ priv fn stream_handle_block_data(
                 } else if d.lz_need_dict_reset {
                     fail Error.Corrupt
                 }
-                d.lz_stored_overrun = false
+                d.lz_salvage = .Normal
                 let csz_rem: u64 = 0u64
-                let overrun: bool = false
+                let csz_overrun: bool = false
                 if d.has_csz {
                     csz_rem = d.declared_csz - d.block_csz
-                    overrun = size > csz_rem
+                    csz_overrun = size > csz_rem
                 }
-                if overrun {
+                let usz_rem: u64 = 0u64
+                if d.has_usz { usz_rem = d.declared_usz - d.block_decoded }
+                if csz_overrun {
                     // Strict routes fail now and roll back; partial/sink routes recover only
                     // bytes inside declared csz, never reading past it, respecting usz/max_out.
                     if !partial_output { fail Error.Corrupt }
-                    if csz_rem == 0u64 {
-                        if d.has_usz && d.block_decoded >= d.declared_usz { fail Error.SizeMismatch }
-                        fail Error.Corrupt
-                    }
+                    if csz_rem == 0u64 { fail Error.Corrupt }
                     let take: u64 = csz_rem
-                    if d.has_usz {
-                        let usz_rem: u64 = d.declared_usz - d.block_decoded
-                        if usz_rem == 0u64 { fail Error.SizeMismatch }
-                        if take > usz_rem { take = usz_rem }
+                    let salvage: LzmaSalvage = .CszOverrun
+                    if d.has_usz && usz_rem < take {
+                        take = usz_rem
+                        salvage = .UszOverrun
                     }
                     if take > d.options.max_out - d.total_decoded { fail Error.OutputTooLarge }
                     d.block_decoded += take
                     d.total_decoded += take
                     d.lz_remaining = take
-                    d.lz_stored_overrun = true
+                    d.lz_salvage = salvage
                     d.lz_mode = .StoredData
-                } else if d.has_usz && size > d.declared_usz - d.block_decoded {
+                } else if d.has_usz && size > usz_rem {
                     // Strict routes reject immediately; partial/sink routes deliver the declared
                     // prefix through filters and report SizeMismatch at the usz boundary.
                     if !partial_output { fail Error.SizeMismatch }
-                    let usz_rem: u64 = d.declared_usz - d.block_decoded
                     if usz_rem > d.options.max_out - d.total_decoded { fail Error.OutputTooLarge }
                     d.block_decoded += usz_rem
                     d.total_decoded += usz_rem
                     d.lz_remaining = usz_rem
-                    d.lz_stored_overrun = true
+                    d.lz_salvage = .UszOverrun
                     d.lz_mode = .StoredData
                 } else {
                     if size > d.options.max_out - d.total_decoded { fail Error.OutputTooLarge }
@@ -1009,9 +977,10 @@ priv fn stream_feed_inner(
             stream_corrupt_chunk_fallback(mut d, .Some { value: input[0u64] }, on_event)?
         }
     }
-    if d.mode is .BlockData && d.lz_stored_overrun && !partial_output {
-        d.lz_stored_overrun = false
-        fail Error.Corrupt
+    if d.mode is .BlockData && d.lz_mode is .StoredData && !(d.lz_salvage is .Normal) && !partial_output {
+        let salvage: LzmaSalvage = d.lz_salvage
+        d.lz_salvage = .Normal
+        fail stream_stored_overrun_error(salvage)
     }
     let at: u64 = 0u64
     while at < input.len {
@@ -1395,7 +1364,7 @@ pub fn StreamDecoder.feed_sink<E: std.Storable>(
     })
 }
 
-priv fn stream_finish_inner(d: StreamDecoder) -> () fails { Error } {
+priv fn stream_finish_inner(mut d: StreamDecoder) -> () fails { Error } {
     if d.mode is .Done {
         return
     }
@@ -1411,8 +1380,10 @@ priv fn stream_finish_inner(d: StreamDecoder) -> () fails { Error } {
         if d.lz_salvage is .UszOverrun { fail Error.SizeMismatch }
         fail Error.Corrupt
     }
-    if d.mode is .BlockData && d.lz_stored_overrun {
-        fail Error.Corrupt
+    if d.mode is .BlockData && d.lz_mode is .StoredData && !(d.lz_salvage is .Normal) {
+        let salvage: LzmaSalvage = d.lz_salvage
+        d.lz_salvage = .Normal
+        fail stream_stored_overrun_error(salvage)
     }
     if d.mode is .BlockData && d.has_csz && d.block_csz >= d.declared_csz {
         fail Error.Corrupt
@@ -1433,8 +1404,8 @@ priv fn stream_partial_chunk_eof(
             .Err { error: e } => .Some { value: e },
         }
     }
-    if d.mode is .BlockData && d.lz_stored_overrun {
-        d.lz_stored_overrun = false
+    if d.mode is .BlockData && d.lz_mode is .StoredData && !(d.lz_salvage is .Normal) {
+        d.lz_salvage = .Normal
         if d.has_csz && d.block_csz >= d.declared_csz {
             return .Some { value: Error.Corrupt }
         }
@@ -1454,10 +1425,11 @@ priv fn stream_partial_chunk_eof(
     }
     // Zero output cap is a no-op: keep the chunk undecoded and let finish report truncation.
     if cap == 0u64 { return .None }
+    let work_cap_limit: u64 = stream_partial_work_cap_limit(d, cap)
     let chunk_data: Vec<u8> = std.mem.replace(mut d.scratch, Vec.new<u8>())
     chunk_data.clear()
     let progress: LzmaPartialProgress = lzma_decode_chunk_partial_lookahead_progress(
-        mut d.lz, d.lz_payload.view_of(), 0u64, payload_len, cap, .None, mut chunk_data)
+        mut d.lz, d.lz_payload.view_of(), 0u64, payload_len, cap, work_cap_limit, .None, mut chunk_data)
     let res: LzmaPartialResult = progress.result
     let leftover: bool = progress.consumed < payload_len
     d.consumed += progress.consumed
@@ -1508,7 +1480,7 @@ priv fn stream_finish_partial_core(
         },
         .None => (),
     }
-    let r: Result<(), Error> = try { .Ok(stream_finish_inner(d)?) } catch { e => .Err { error: e } }
+    let r: Result<(), Error> = try { .Ok(stream_finish_inner(mut d)?) } catch { e => .Err { error: e } }
     match r {
         .Ok { value: _ } => {
             let delivered: u64 = d.emitted - start
@@ -1600,6 +1572,6 @@ pub fn StreamDecoder.finish_sink<E: std.Storable>(
 /// mismatching prefix fails TrailingData.
 pub fn StreamDecoder.finish(move d: StreamDecoder) -> StreamDecoder.Summary fails { Error } {
     if d.failed { fail Error.Corrupt }
-    stream_finish_inner(d)?
+    stream_finish_inner(mut d)?
     stream_decoder_summary(d)
 }

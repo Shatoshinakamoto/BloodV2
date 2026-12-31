@@ -420,18 +420,25 @@ priv fn rc_direct_bits(src: [u8], mut rc: RangeDec, n: u64) -> u64 {
             }
             i -= 1u64
             // Once code >= range, halving range keeps code >= range; check corruption
-            // before treating exhausted input as EOF.
+            // before treating exhausted input as EOF or consuming lookahead.
             if code >= range {
                 corrupt = true
                 break
             }
-            if at >= end {
+            if at < end {
+                range = range << 8u32
+                code = (code << 8u32) | src[at].to_u32()
+                at += 1u64
+            } else if at == end && rc.lookahead is .Some(byte) {
+                rc.lookahead = .None
+                range = range << 8u32
+                code = (code << 8u32) | byte.to_u32()
+                at += 1u64
+            } else {
                 overrun = true
+                code = 0u32
                 break
             }
-            range = range << 8u32
-            code = (code << 8u32) | src[at].to_u32()
-            at += 1u64
         }
     }
     if code >= range { corrupt = true }
@@ -829,6 +836,7 @@ priv fn lzma_decode_chunk_partial_inner(
     data_start: u64,
     data_end: u64,
     max_unpack: u64,
+    cap_limit: u64,
     pos_origin: u64,
     lookahead: Option<u8>,
     mut probs: Lzma2,
@@ -873,6 +881,7 @@ priv fn lzma_decode_chunk_partial_inner(
         let rem: u64 = chunk_goal - cur_end
         if rem > 0u64 && cur_end - pos < LZMA_MAX_MATCH {
             let grow: u64 = std.num.min<u64>(rem, std.num.max<u64>(step, LZMA_MAX_MATCH - (cur_end - pos)))
+            lzma_ensure_cap_limited(mut work, cur_end + grow, cap_limit)
             lzma_extend_output(mut work, grow)
             let next_rem: u64 = rem - grow
             step = if step > next_rem / 2u64 { next_rem } else { step * 2u64 }
@@ -1416,6 +1425,7 @@ priv fn lzma_decode_chunk_partial_lookahead_progress(
     data_start: u64,
     data_end: u64,
     max_unpack: u64,
+    cap_limit: u64,
     lookahead: Option<u8>,
     mut out: Vec<u8>,
 ) -> LzmaPartialProgress {
@@ -1428,13 +1438,81 @@ priv fn lzma_decode_chunk_partial_lookahead_progress(
     }
     let origin: u64 = state.total - old_len
     let p: LzmaPartialProgress = lzma_decode_chunk_partial_inner(
-        src, data_start, data_end, max_unpack, origin, lookahead,
+        src, data_start, data_end, max_unpack, cap_limit, origin, lookahead,
         mut state.probs, mut state.st, mut state.work)
     let decoded: [u8] = state.work.view_of()[old_len..state.work.len()]
     out.push_bytes(decoded)
     state.total += p.result.written
     lzma_state_trim_chunk(mut state)
     p
+}
+
+/// Runs the strict chunk decoder over `state.work`, rolling back output growth on failure
+/// and restoring the probability model only when a partial-output call may retry with the
+/// corrupt-chunk fallback: `backup_probs` snapshots the 28 KiB model for `.Keep` chunks,
+/// while `reinit_probs` re-runs the shared state reset for chunks that already reset state.
+/// Strict callers pass both false because a failed chunk is terminal.
+priv fn lzma_decode_chunk_attempt(
+    mut state: LzmaDecoderState,
+    src: [u8],
+    unpack_size: u64,
+    pos_origin: u64,
+    cap_limit: u64,
+    backup_probs: bool,
+    reinit_probs: bool,
+) -> Result<(), Error> {
+    let old_len: u64 = state.work.len()
+    let old_total: u64 = state.total
+    if backup_probs {
+        let prob_backup: [u16; 14336] = state.probs.probs
+        let dec: Result<(), Error> = try {
+            .Ok(lzma_decode_chunk(
+                src, 0u64, src.len(), unpack_size, 0u64, pos_origin, cap_limit,
+                mut state.probs, mut state.st, mut state.work)?)
+        } catch { e => .Err { error: e } }
+        match dec {
+            .Ok { value: _ } => {
+                if state.work.len() == old_len + unpack_size {
+                    .Ok { value: () }
+                } else {
+                    state.work.truncate(old_len)
+                    state.total = old_total
+                    state.probs.probs = prob_backup
+                    .Err { error: Error.Corrupt }
+                }
+            },
+            .Err { error: e } => {
+                state.work.truncate(old_len)
+                state.total = old_total
+                state.probs.probs = prob_backup
+                .Err { error: e }
+            },
+        }
+    } else {
+        let dec: Result<(), Error> = try {
+            .Ok(lzma_decode_chunk(
+                src, 0u64, src.len(), unpack_size, 0u64, pos_origin, cap_limit,
+                mut state.probs, mut state.st, mut state.work)?)
+        } catch { e => .Err { error: e } }
+        match dec {
+            .Ok { value: _ } => {
+                if state.work.len() == old_len + unpack_size {
+                    .Ok { value: () }
+                } else {
+                    state.work.truncate(old_len)
+                    state.total = old_total
+                    if reinit_probs { lzma2_reset_state(mut state.probs, mut state.st) }
+                    .Err { error: Error.Corrupt }
+                }
+            },
+            .Err { error: e } => {
+                state.work.truncate(old_len)
+                state.total = old_total
+                if reinit_probs { lzma2_reset_state(mut state.probs, mut state.st) }
+                .Err { error: e }
+            },
+        }
+    }
 }
 
 priv fn lzma_append_stored_history_limited(
