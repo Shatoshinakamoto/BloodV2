@@ -466,6 +466,18 @@ test "regex compile caps pattern size and unroll, deduplicates, and format regex
         pike_opts,
     )?
     assert pike_pp.validate(parse_json("{\"${hay}\":1}")?) is .LimitExceeded { kind: .Steps }
+
+    // Forward-only DFA patterns (`!has_flat_dfa() && !uses_pike()`) also charge
+    // `op_count * (len + 1) / 64` so unanchored re-scans cannot bypass `max_steps`.
+    let fwd_hay = "${std.text.repeat("a", 5_000)}x"
+    let fwd_val = parse_json("\"${fwd_hay}\"")?
+    for fwd_pat in ["a[ab]{4000}$$", "\\\\Ba[ab]{4000}$$"] {
+        let fwd_s = Schema.compile(
+            parse_json("{\"not\":{\"pattern\":\"${fwd_pat}\"}}")?,
+            Options { max_steps: 20_000 },
+        )?
+        assert fwd_s.validate(fwd_val) is .LimitExceeded { kind: .Steps }
+    }
 }
 
 test "object scans, unevaluatedProperties, and compile defs/enum charge max_steps" {

@@ -1050,14 +1050,15 @@ priv fn check_format(fmt: str, s: str, mut st: EvalState) -> bool {
     }
 }
 
-/// Op-bytes (PikeVM) or input bytes (linear DFA/literal scan) charged per step.
-/// Keeps the default 250,000-step budget around 16M PikeVM op-bytes so realistic
-/// schemas run on multi-kilobyte strings while large PikeVM patterns stay bounded.
+/// Op-bytes (non-flat-DFA / PikeVM / forward-only DFA) or input bytes (flat DFA,
+/// counted-run, or full Teddy scan) charged per step. Keeps the default
+/// 250,000-step budget around 16M op-bytes so realistic schemas run on
+/// multi-kilobyte strings while quadratic/PikeVM searches stay bounded.
 priv const REGEX_WORK_PER_STEP: u64 = 64
 
 priv fn match_regex(m: regex.Matcher, hay: str, mut st: EvalState) -> bool {
     let span = hay.len().checked_add(1) ?? std.u64.MAX
-    let work = if m.uses_pike() {
+    let work = if !m.has_flat_dfa() && !m.teddy_is_full() {
         let ops = std.num.max<u64>(1, m.op_count())
         ops.checked_mul(span) ?? std.u64.MAX
     } else {
