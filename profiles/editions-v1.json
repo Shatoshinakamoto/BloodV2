@@ -31,6 +31,31 @@
       ]
     },
     {
+      "lang": "c",
+      "compiler": "gcc",
+      "editions": [
+        { "id": "gcc-c11", "flags": ["-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror"] },
+        { "id": "gcc-c17", "flags": ["-std=c17", "-Wall", "-Wextra", "-Wpedantic", "-Werror"] },
+        { "id": "gcc-c23", "flags": ["-std=c23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"] }
+      ]
+    },
+    {
+      "lang": "c_freestanding",
+      "compiler": "gcc",
+      "editions": [
+        { "id": "gcc-c17-freestanding", "flags": ["-std=c17", "-ffreestanding", "-nostdlib", "-Wall", "-Wextra", "-Werror", "-c"] }
+      ]
+    },
+    {
+      "lang": "cpp",
+      "compiler": "g++",
+      "editions": [
+        { "id": "gxx-cpp17", "flags": ["-std=c++17", "-Wall", "-Wextra", "-Wpedantic", "-Werror"] },
+        { "id": "gxx-cpp20", "flags": ["-std=c++20", "-Wall", "-Wextra", "-Wpedantic", "-Werror"] },
+        { "id": "gxx-cpp23", "flags": ["-std=c++23", "-Wall", "-Wextra", "-Wpedantic", "-Werror"] }
+      ]
+    },
+    {
       "lang": "rust",
       "compiler": "rustc",
       "editions": [
