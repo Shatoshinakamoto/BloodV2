@@ -597,6 +597,7 @@ priv fn check_body_finalize(ctx: CheckBodyCtx, root: blood.cfg.Cfg, self_row: Op
             }
         }
     }
+    let fc_sites = check_first_class_sites(ctx.g)
     for ci in 0..ctx.g.closures.rows.len() {
         let cl = ctx.g.closures.rows[ci]
         let child_caps: Vec<Option<ClosureContract>> = [
@@ -622,14 +623,20 @@ priv fn check_body_finalize(ctx: CheckBodyCtx, root: blood.cfg.Cfg, self_row: Op
             // non-direct closure escape). A closure only called by name is summarized at each call instead.
             // `prune_closures` keeps one flat table, so a closure made inside another closure is
             // made by that closure's body, not by `g`: each graph that makes it is asked.
-            let at_root = check_first_class(ctx.g, ci)
-            let inner = [j for j in 0..ctx.g.closures.rows.len() if j != ci && check_first_class(ctx.g.closures.rows[j].body, ci) is .Some]
-            if at_root is .Some || inner.len() != 0 {
+            let at_root = fc_sites.root[ci]
+            let has_inner = fc_sites.nested.len() != 0 && fc_sites.nested[ci].len() != 0
+            if at_root is .Some || has_inner {
                 let cap_n = cl.captures.len()
                 let sig = summarize_body(body, ctx.env, d, m, f, co, [])?
                 if at_root is .Some(made) { check_made_rules(ctx, MadeSite { root, maker: ctx.g, made, scope: MadeScope.Root }, body, d, sig, cap_n, mut out) }
-                for j in inner {
-                    if check_first_class(ctx.g.closures.rows[j].body, ci) is .Some(made) { check_made_rules(ctx, MadeSite { root, maker: ctx.g.closures.rows[j].body, made, scope: MadeScope.Nested { closure: j.to_u32() } }, body, d, sig, cap_n, mut out) }
+                if has_inner {
+                    for (j, made) in fc_sites.nested[ci] {
+                        let at = MadeSite {
+                            root, maker: ctx.g.closures.rows[j.to_u64()].body,
+                            made, scope: .Nested { closure: j },
+                        }
+                        check_made_rules(ctx, at, body, d, sig, cap_n, mut out)
+                    }
                 }
             }
         } catch {
