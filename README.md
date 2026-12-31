@@ -1,3 +1,6 @@
+> [!NOTE]
+> **`BloodV2` Fork (`Shatoshinakamoto/BloodV2`):** Public fork of [`anomalyco/blood`](https://github.com/anomalyco/blood) (MIT) exploring a universal effect-bounded IR (`BV2-IR v1`) that lowers to idiomatic, native-compiler-verified source across modern, game-dev, shader, HDL, and legacy languages. See [docs/BLOODV2-MASTER-PLAN.md](docs/BLOODV2-MASTER-PLAN.md), [docs/BLOODV2-UPSTREAM-SYNC.md](docs/BLOODV2-UPSTREAM-SYNC.md), [docs/bv2-llms.txt](docs/bv2-llms.txt), and the working v0.1 5-language prototype (`Rust`, `C`, `Go`, `TypeScript`, `Python`) in [`tools/bv2emit/`](tools/bv2emit/). Tracks `upstream-blood` (`dev`) and `upstream-ftlc` (`master`, design reference only; "FTLC" trademark respected).
+
 <div align="center">
 
 <img src="docs/assets/blood.svg" alt="Blood" width="320">

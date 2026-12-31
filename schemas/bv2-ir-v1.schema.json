@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BV2-IR v1",
+  "description": "BloodV2 typed, effect-bounded universal intermediate representation (v0.1 subset).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "module", "functions", "entry"],
+  "properties": {
+    "schema": { "const": "bloodv2.ir.v1" },
+    "module": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "functions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "needs", "fails", "params", "return_type", "body"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "needs": { "type": "array", "items": { "type": "string" } },
+          "fails": { "type": "array", "items": { "type": "string" } },
+          "params": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "type"],
+              "properties": {
+                "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+                "type": { "const": "i64" }
+              }
+            }
+          },
+          "return_type": { "const": "i64" },
+          "requires": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["op", "left", "right"],
+              "properties": {
+                "op": { "enum": ["==", "!=", "<", "<=", ">", ">="] },
+                "left": { "$ref": "#/$defs/expr" },
+                "right": { "$ref": "#/$defs/expr" }
+              }
+            }
+          },
+          "body": { "$ref": "#/$defs/expr" }
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["function", "args"],
+      "properties": {
+        "function": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+        "args": { "type": "array", "items": { "type": "integer" } }
+      }
+    }
+  },
+  "$defs": {
+    "expr": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["int", "var", "add", "sub", "mul"] }
+      }
+    }
+  }
+}

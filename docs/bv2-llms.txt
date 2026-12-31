@@ -1,0 +1,19 @@
+# BloodV2 / BV2-IR v1 — Offline LLM Cheatsheet (`llms.txt`)
+
+Schema: `"bloodv2.ir.v1"`. Validated by `tools/bv2emit/bv2emit.py`.
+
+Top-level object:
+- `schema`: `"bloodv2.ir.v1"`
+- `module`: identifier (`^[a-z][a-z0-9_]*$`)
+- `functions`: list of pure/bounded functions:
+  - `name`: identifier
+  - `needs`: list of capability strings (must be `[]` for pure functions in v0.1)
+  - `fails`: list of error tags (strings)
+  - `params`: `[{ "name": id, "type": "i64" }]`
+  - `return_type`: `"i64"`
+  - `requires`: optional list of `{ "op": ">="|"=="|"<="|">"|"<", "left": expr, "right": expr }`
+  - `body`: expr (`int_lit`, `var`, `add`, `sub`, `mul`, `clamp`)
+- `entry`: `{ "function": name, "args": [int, ...] }`
+
+Rule: Never embed raw target-language code strings inside `BV2-IR v1` expressions. Emit verified targets via:
+`python tools/bv2emit/bv2emit.py examples/bv2/math_guard.bv2.json --lang rust|c|go|ts|python --out <file>`

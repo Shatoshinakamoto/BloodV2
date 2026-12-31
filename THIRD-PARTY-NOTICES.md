@@ -573,3 +573,16 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## BloodV2 Additions — Design Reference: `rysana-os/ftlc` (no code copied)
+
+`BloodV2` tracks [`rysana-os/ftlc`](https://github.com/rysana-os/ftlc) as a read-only upstream
+design reference (`upstream-ftlc`) for single-process fast inner-loop compiler workflows.
+**No FTLC source code is currently copied into this repository.**
+
+- Copyright (c) 2026 Rysana, Inc.
+- Licensed under the MIT License with runtime exception (the "FTLC" name and logo are trademarked
+  by Rysana, Inc. and are NOT used as BloodV2 branding).
+- If any FTLC runtime math routines are ever adapted in the future, preserve the upstream Apache
+  License v2.0 with LLVM Exceptions notices for LLVM libc and Arm Optimized Routines
+  (Copyright (c) 2017-2026, Arm Limited).

@@ -1,0 +1,30 @@
+{
+  "schema": "bloodv2.ir.v1",
+  "module": "math_guard",
+  "functions": [
+    {
+      "name": "weighted_score",
+      "needs": [],
+      "fails": [],
+      "params": [
+        { "name": "base", "type": "i64" },
+        { "name": "bonus", "type": "i64" },
+        { "name": "weight", "type": "i64" }
+      ],
+      "return_type": "i64",
+      "requires": [
+        { "op": ">=", "left": { "kind": "var", "name": "weight" }, "right": { "kind": "int", "value": 0 } }
+      ],
+      "body": {
+        "kind": "add",
+        "left": { "kind": "var", "name": "base" },
+        "right": {
+          "kind": "mul",
+          "left": { "kind": "var", "name": "bonus" },
+          "right": { "kind": "var", "name": "weight" }
+        }
+      }
+    }
+  ],
+  "entry": { "function": "weighted_score", "args": [100, 7, 6] }
+}
