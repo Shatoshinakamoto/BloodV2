@@ -1,30 +1,12 @@
 /// Headless ObjC runtime tests for `pkg/ui/ios/BloodViewController.m` host
-/// callbacks, environment traits, layout insets, and async wakeup.
-namespace ui.ios
+/// callbacks and environment traits, plus the shared UIKit/Metal stub used by
+/// `pkg/ui/ios_surface_tests.blood`.
+namespace ui.ios_surface_tests
 
-priv fn run_host_proc(
-    argv: Vec<str>,
-) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command(argv[0u64])
-    for i in 1..argv.len() {
-        std.sys.arg(mut cmd, argv[i])
-    }
-    std.sys.Process.run_status(cmd)?
-}
-
-test "BloodViewController host callbacks and environment traits (#520, #522)" {
-    if std.os.target_os() != 1u8 { return }
-    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
-        let td = std.test.TempDir.with_prefix("ui_ios_host")?
-        defer std.test.TempDir.close_quiet(move td)
-        let inc: str = td.join(".")?
-        let uikit_dir: str = td.join("UIKit")?
-        std.sys.Fs.create_dir_mode(uikit_dir, 448u32)?
-        let uikit_h: str = td.join("UIKit/UIKit.h")?
-        let host_m: str = td.join("bvc_host_test.m")?
-        let host_bin: str = td.join("bvc_host_test.bin")?
-
-        let stub_h: str = r#"#pragma once
+/// Shared minimal `UIKit/UIKit.h` stub for compiling `BloodViewController.m`
+/// on the macOS host in `host_tests.blood` and `ios_surface_tests.blood`.
+priv fn bvc_uikit_stub_header() -> str {
+    r#"#pragma once
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <QuartzCore/QuartzCore.h>
@@ -50,8 +32,6 @@ static NSString * const UIAccessibilityDarkerSystemColorsStatusDidChangeNotifica
 typedef NSString *UIFontTextStyle;
 static UIFontTextStyle const UIFontTextStyleBody = @"Body";
 typedef NS_ENUM(NSInteger, UIUserInterfaceStyle) {
-    UIUserInterfaceStyleUnspecified = 0,
-    UIUserInterfaceStyleLight = 1,
     UIUserInterfaceStyleDark = 2,
 };
 typedef NS_ENUM(NSInteger, UIAccessibilityScrollDirection) {
@@ -97,14 +77,10 @@ static inline BOOL UIAccessibilityDarkerSystemColorsEnabled(void) {
 }
 static inline void UIAccessibilityPostNotification(UIAccessibilityNotifications, id) {}
 
-@protocol UITraitDefinition <NSObject>
-@end
 @protocol UITraitChangeRegistration <NSObject>
 @end
-@interface UITraitUserInterfaceStyle : NSObject <UITraitDefinition>
-@end
-@interface UITraitPreferredContentSizeCategory : NSObject <UITraitDefinition>
-@end
+@interface UITraitUserInterfaceStyle : NSObject @end
+@interface UITraitPreferredContentSizeCategory : NSObject @end
 @interface UITraitCollection : NSObject
 @property(nonatomic) UIUserInterfaceStyle userInterfaceStyle;
 @property(nonatomic) CGFloat stubBodyPt;
@@ -201,12 +177,22 @@ typedef void (^StubTraitHandler)(__kindof id<UITraitEnvironment> env, UITraitCol
 - (instancetype)initWithAccessibilityContainer:(id)container;
 - (BOOL)accessibilityActivate;
 @end
-@interface UITextPosition : NSObject @end
+@interface UITextPosition : NSObject
+@property(nonatomic) NSInteger offset;
+@end
 @interface UITextRange : NSObject
 @property(nonatomic, strong) UITextPosition *start, *end;
 @end
 @class UITextField;
 @protocol UITextFieldDelegate <NSObject>
+@optional
+- (BOOL)textField:(UITextField *)field
+    shouldChangeCharactersInRange:(NSRange)range
+                replacementString:(NSString *)replacement;
+- (BOOL)textFieldShouldReturn:(UITextField *)field;
+- (void)textFieldDidChangeSelection:(UITextField *)field;
+- (void)textFieldDidBeginEditing:(UITextField *)field;
+- (void)textFieldDidEndEditing:(UITextField *)field;
 @end
 @interface UITextField : UIView
 @property(nonatomic, copy) NSString *text;
@@ -236,9 +222,12 @@ typedef void (^StubTraitHandler)(__kindof id<UITraitEnvironment> env, UITraitCol
 - (void)viewDidLoad;
 @end
 "#
-        std.sys.write_text(uikit_h, stub_h)?
+}
 
-        let test_m: str = r#"#import <UIKit/UIKit.h>
+/// Shared UIKit + `ui_metal_*` stub definitions, `BloodViewController.m`
+/// import, and `RecEv` record type for headless host runtime tests.
+priv fn bvc_uikit_stub_impl() -> str {
+    r#"#import <UIKit/UIKit.h>
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -246,6 +235,15 @@ typedef void (^StubTraitHandler)(__kindof id<UITraitEnvironment> env, UITraitCol
 BOOL g_a11y_reduce_motion = NO;
 BOOL g_a11y_reduce_transparency = NO;
 BOOL g_a11y_darker_colors = NO;
+size_t g_responder_sets = 0;
+size_t g_metal_resizes = 0;
+uint32_t g_metal_w = 0, g_metal_h = 0;
+float g_metal_scale = 0.0f;
+size_t g_img_uploads = 0, g_img_releases = 0, g_render_calls = 0;
+uint32_t g_img_last_id = 0, g_img_last_w = 0, g_img_last_h = 0;
+uint32_t g_img_last_rel = 0, g_render_last_nim = 0;
+uint64_t g_img_last_len = 0;
+const uint8_t *g_img_last_ptr = NULL;
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
@@ -301,14 +299,21 @@ BOOL g_a11y_darker_colors = NO;
 @end
 @implementation UIKey @end
 @implementation UIPress @end
-@implementation UIResponder
+@implementation UIResponder {
+    BOOL _first;
+}
 - (BOOL)canBecomeFirstResponder {
     return YES;
 }
+- (BOOL)isFirstResponder {
+    return _first;
+}
 - (BOOL)becomeFirstResponder {
+    _first = YES;
     return YES;
 }
 - (BOOL)resignFirstResponder {
+    _first = NO;
     return YES;
 }
 - (void)pressesBegan:(NSSet<UIPress *> *)p withEvent:(UIPressesEvent *)e {}
@@ -370,9 +375,19 @@ BOOL g_a11y_darker_colors = NO;
 - (void)setNeedsLayout {}
 - (void)layoutSubviews {}
 @end
-@implementation UIAccessibilityElement
+@implementation UIAccessibilityElement {
+    __weak id _textInputResponder;
+}
 - (instancetype)initWithAccessibilityContainer:(id)c {
-    return [super init];
+    if ((self = [super init])) _accessibilityContainer = c;
+    return self;
+}
+- (id)accessibilityTextInputResponder {
+    return _textInputResponder;
+}
+- (void)setAccessibilityTextInputResponder:(id)r {
+    _textInputResponder = r;
+    g_responder_sets++;
 }
 - (BOOL)accessibilityActivate {
     return NO;
@@ -380,15 +395,70 @@ BOOL g_a11y_darker_colors = NO;
 @end
 @implementation UITextPosition @end
 @implementation UITextRange @end
-@implementation UITextField
-- (UITextPosition *)positionFromPosition:(UITextPosition *)pos offset:(NSInteger)o {
-    return nil;
+@implementation UITextField {
+    NSString *_storage;
+    UITextPosition *_bod;
+    UITextRange *_sel;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        _storage = @"";
+        _bod = [UITextPosition new];
+        _bod.offset = 0;
+        _sel = [self textRangeFromPosition:_bod toPosition:_bod];
+    }
+    return self;
+}
+- (UITextPosition *)beginningOfDocument {
+    return _bod;
+}
+- (NSString *)text {
+    return _storage;
+}
+- (void)setText:(NSString *)t {
+    _storage = [t ?: @"" copy];
+    UITextPosition *end = [self positionFromPosition:_bod offset:(NSInteger)_storage.length];
+    _sel = [self textRangeFromPosition:end toPosition:end];
+    _markedTextRange = nil;
+    if ([_delegate respondsToSelector:@selector(textFieldDidChangeSelection:)]) {
+        [_delegate textFieldDidChangeSelection:self];
+    }
+}
+- (BOOL)hasText {
+    return _storage.length > 0;
+}
+- (UITextRange *)selectedTextRange {
+    return _sel;
+}
+- (void)setSelectedTextRange:(UITextRange *)r {
+    _sel = r;
+    if ([_delegate respondsToSelector:@selector(textFieldDidChangeSelection:)]) {
+        [_delegate textFieldDidChangeSelection:self];
+    }
+}
+- (BOOL)becomeFirstResponder {
+    BOOL ok = [super becomeFirstResponder];
+    UITextPosition *lo = [self positionFromPosition:_bod offset:0];
+    UITextPosition *hi = [self positionFromPosition:_bod offset:(NSInteger)_storage.length];
+    [self setSelectedTextRange:[self textRangeFromPosition:lo toPosition:hi]];
+    return ok;
+}
+- (UITextPosition *)positionFromPosition:(UITextPosition *)pos offset:(NSInteger)offset {
+    NSInteger next = (pos ? pos.offset : 0) + offset;
+    if (next < 0 || next > (NSInteger)_storage.length) return nil;
+    UITextPosition *p = [UITextPosition new];
+    p.offset = next;
+    return p;
 }
 - (UITextRange *)textRangeFromPosition:(UITextPosition *)a toPosition:(UITextPosition *)b {
-    return nil;
+    if (!a || !b) return nil;
+    UITextRange *r = [UITextRange new];
+    r.start = a;
+    r.end = b;
+    return r;
 }
 - (NSInteger)offsetFromPosition:(UITextPosition *)a toPosition:(UITextPosition *)b {
-    return 0;
+    return (b ? b.offset : 0) - (a ? a.offset : 0);
 }
 @end
 @implementation StubCADisplayLink
@@ -411,19 +481,34 @@ UiMetal *ui_metal_create(void *l, uint32_t w, uint32_t h, float s, bool hl) {
     return (UiMetal *)0x1;
 }
 void ui_metal_destroy(UiMetal *m) {}
-void ui_metal_resize(UiMetal *m, uint32_t w, uint32_t h, float s) {}
+void ui_metal_resize(UiMetal *m, uint32_t w, uint32_t h, float s) {
+    g_metal_resizes++;
+    g_metal_w = w;
+    g_metal_h = h;
+    g_metal_scale = s;
+}
 float ui_metal_measure_text(UiMetal *m, const uint8_t *p, uint64_t n, float pt, uint32_t w,
     const uint8_t *f, uint64_t fl) {
     return 0.0f;
 }
 bool ui_metal_font_metrics(UiMetal *m, float pt, uint32_t face, float out[4]) {
-    return false;
+    memset(out, 0, 16);
+    return true;
 }
 uint32_t ui_metal_upload_image(UiMetal *m, uint32_t i, const uint8_t *r, uint64_t n,
     uint32_t w, uint32_t h) {
-    return 0;
+    g_img_uploads++;
+    g_img_last_id = i;
+    g_img_last_ptr = r;
+    g_img_last_len = n;
+    g_img_last_w = w;
+    g_img_last_h = h;
+    return 7u;
 }
-void ui_metal_release_image(UiMetal *m, uint32_t i) {}
+void ui_metal_release_image(UiMetal *m, uint32_t i) {
+    g_img_releases++;
+    g_img_last_rel = i;
+}
 uint64_t ui_metal_dropped_frames(UiMetal *m) {
     return 0;
 }
@@ -431,6 +516,8 @@ uint64_t ui_metal_render_frame(UiMetal *m, const QuadInst *q, uint32_t nq, const
     uint32_t nt, const IconRun *ic, uint32_t nic, const TextRun *r, uint32_t nr, const uint8_t *b,
     uint64_t nb, const StrokeInst *s, uint32_t ns, const ImageInst *im, uint32_t nim,
     const ClipRect *c, uint32_t nc, float sb, uint32_t fl) {
+    g_render_calls++;
+    g_render_last_nim = nim;
     return 1;
 }
 void ui_metal_trace_sync_tx(UiMetal *m, uint32_t k, bool f, uint64_t t) {}
@@ -449,7 +536,35 @@ typedef struct {
     char text[128];
     size_t text_len;
 } RecEv;
+"#
+}
 
+priv fn run_host_proc(
+    argv: Vec<str>,
+) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(argv[0u64])
+    for i in 1..argv.len() {
+        std.sys.arg(mut cmd, argv[i])
+    }
+    std.sys.Process.run_status(cmd)?
+}
+
+test "BloodViewController host callbacks and environment traits (#520, #522)" {
+    if std.os.target_os() != 1u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.test.TempDir.with_prefix("ui_ios_host")?
+        defer std.test.TempDir.close_quiet(move td)
+        let inc: str = td.join(".")?
+        let uikit_dir: str = td.join("UIKit")?
+        std.sys.Fs.create_dir_mode(uikit_dir, 448u32)?
+        let uikit_h: str = td.join("UIKit/UIKit.h")?
+        let host_m: str = td.join("bvc_host_test.m")?
+        let host_bin: str = td.join("bvc_host_test.bin")?
+
+        std.sys.write_text(uikit_h, bvc_uikit_stub_header())?
+
+        let test_m: str = bvc_uikit_stub_impl()
+        test_m.push(r#"
 static RecEv g_cb_evs[320];
 static size_t g_cb_ev_count = 0;
 static size_t g_cb_opens = 0;
@@ -736,7 +851,7 @@ int main(void) {
         return 0;
     }
 }
-"#
+"#)
         std.sys.write_text(host_m, test_m)?
 
         let built = run_host_proc([
