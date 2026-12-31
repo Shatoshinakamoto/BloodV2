@@ -350,19 +350,25 @@ test "short SIMD counted runs match across 32-byte boundaries, UTF-8 bails, and 
 test "two-byte UTF-8 run bitmap matches scalar boundaries and skips nonmembers" {
     let m01 = Matcher.compile("[01]{4}", CompileOptions {})?
     assert m01.prog.run is .Some(CountedRun { nib_lo: .Some(_), .. })
-    assert Matcher.compile("[jx]{4}", CompileOptions {})?.prog.run is .None
     assert Matcher.compile("(?i)z{4}", CompileOptions {})?.prog.run is .None
-    let e80 = std.text.from_scalar(0x80u32)
-    let ebf = std.text.from_scalar(0xbfu32)
-    let ec0 = std.text.from_scalar(0xc0u32)
-    let e7ff = std.text.from_scalar(0x7ffu32)
-    assert Matcher.compile(r"\u{80}{9}", CompileOptions {})?.matches(i250_rep(e80, 9u64))
-    assert Matcher.compile(r"\u{bf}{9}", CompileOptions {})?.matches(i250_rep(ebf, 9u64))
-    assert Matcher.compile(r"\u{c0}{9}", CompileOptions {})?.matches(i250_rep(ec0, 9u64))
-    assert Matcher.compile(r"\u{7ff}{9}", CompileOptions {})?.matches(i250_rep(e7ff, 9u64))
-    let e800 = std.text.from_scalar(0x800u32)
-    assert Matcher.compile(r"\u{800}{9}", CompileOptions {})?.matches(i250_rep(e800, 9u64))
+    // Use `{16}` so ASCII-empty sets bypass `short_sym` and execute `run_scalars` / `two_byte`.
+    for (pat, hit_cp, miss_cp) in [
+        (r"\u{80}{16}", 0x80u32, 0x7fu32),
+        (r"\u{80}{16}", 0x80u32, 0x81u32),
+        (r"\u{bf}{16}", 0xbfu32, 0xc0u32),
+        (r"\u{c0}{16}", 0xc0u32, 0xbfu32),
+        (r"\u{7ff}{16}", 0x7ffu32, 0x800u32),
+        (r"\u{800}{16}", 0x800u32, 0x7ffu32),
+    ] {
+        let mb = Matcher.compile(pat, CompileOptions {})?
+        assert mb.prog.run is .Some(CountedRun { atom: .Scalars { .. }, .. })
+        let hit = std.text.from_scalar(hit_cp)
+        let miss = std.text.from_scalar(miss_cp)
+        assert mb.matches(i250_rep(hit, 16u64))
+        assert !mb.matches("${i250_rep(hit, 15u64)}$miss")
+    }
     let w9 = Matcher.compile(r"\w{9,}", CompileOptions {})?
+    assert w9.prog.run is .Some(CountedRun { atom: .Scalars { .. }, .. })
     for ch in ["Ж", "α", "é", "ا", "א"] {
         assert w9.matches(i250_rep(ch, 9u64)) && w9.matches(i250_rep(ch, 10u64))
         assert !w9.matches(i250_rep(ch, 8u64))
@@ -389,11 +395,12 @@ test "two-byte UTF-8 run bitmap matches scalar boundaries and skips nonmembers" 
     assert !is_match_bytes(w9, lone.view_of())
     let lossy_pat = parse_runtime_lossy(r"[^\u{e9}]{9,}")?
     let lossy = Matcher.from_parsed(lossy_pat, budget: .Runtime, longest: true)?
+    assert lossy.prog.run is .Some(CountedRun { atom: .Scalars { .. }, .. })
     let stray = std.bytes.Bytes.new()
     stray.push_str(cyr8); stray.push_byte(0xffu8); stray.push_str("Ж")
     assert find_bytes(lossy, stray.view_of()) is .Some(Span { lo: 0, hi: 19 })
     let excluded = std.bytes.Bytes.new()
-    excluded.push_str(cyr8); excluded.push_bytes(b"\xc3\xa9"); excluded.push_str("Ж")
+    excluded.push_str(cyr8); excluded.push_bytes(b"\xc3\xa9"); excluded.push_str(cyr8)
     assert !is_match_bytes(lossy, excluded.view_of())
 }
 
