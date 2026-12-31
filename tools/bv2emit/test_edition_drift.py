@@ -12,6 +12,7 @@ from edition_drift import DEFAULT_EDITIONS, run_drift_matrix
 ROOT = Path(__file__).resolve().parents[2]
 MATH_JSON = ROOT / "examples" / "bv2" / "math_guard.bv2.json"
 KERNEL_BV2 = ROOT / "examples" / "bv2" / "kernel_mmio_guard.bv2"
+RS_GUARD_BV2 = ROOT / "examples" / "bv2" / "rs_shard_guard.bv2"
 
 
 class EditionDriftTest(unittest.TestCase):
@@ -21,6 +22,17 @@ class EditionDriftTest(unittest.TestCase):
             receipt = run_drift_matrix(doc, editions)
             self.assertEqual(receipt["failed"], 0, msg=json.dumps(receipt, indent=2))
             self.assertGreaterEqual(receipt["passed"], 14)
+
+    def test_rs_shard_guard_parses_and_passes_all_installed_editions(self) -> None:
+        editions = json.loads(DEFAULT_EDITIONS.read_text(encoding="utf-8"))
+        doc = parse_bv2(RS_GUARD_BV2.read_text(encoding="utf-8"))
+        self.assertEqual(doc["module"], "rs_shard_guard")
+        self.assertEqual(doc["functions"][0]["needs"], [])
+        self.assertEqual(doc["functions"][0]["fails"], [])
+        self.assertGreaterEqual(len(doc["functions"][0].get("requires", [])), 8)
+        receipt = run_drift_matrix(doc, editions)
+        self.assertEqual(receipt["failed"], 0, msg=json.dumps(receipt, indent=2))
+        self.assertGreaterEqual(receipt["passed"], 14)
 
 
 if __name__ == "__main__":

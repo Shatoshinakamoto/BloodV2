@@ -1,0 +1,24 @@
+// BloodV2 pure Black-Hole Whitepaper RS(k, m) integer shard-budget & uplink-cap guard.
+// Encodes Reed-Solomon erasure-coded shard budget (k data + m parity shards, m <= k so
+// overhead stays <= 2.0x vs 3.0x naive replication, e.g., RS(8, 4) = 1.5x) inside an
+// explicit integer uplink cap with zero capabilities (needs [], fails []).
+module rs_shard_guard;
+
+fn rs_shard_budget_mib(k_data: i64, m_parity: i64, shard_mib: i64, uplink_cap_mib: i64) -> i64
+    needs []
+    fails []
+    requires(k_data >= 1)
+    requires(k_data <= 64)
+    requires(m_parity >= 1)
+    requires(m_parity <= 32)
+    requires(m_parity <= k_data)
+    requires(shard_mib >= 1)
+    requires(shard_mib <= 1024)
+    requires(uplink_cap_mib >= 1)
+    requires(uplink_cap_mib <= 65536)
+    requires((k_data + m_parity) * shard_mib <= uplink_cap_mib)
+{
+    (k_data + m_parity) * shard_mib
+}
+
+entry rs_shard_budget_mib(8, 4, 64, 1024);
