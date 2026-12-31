@@ -2,6 +2,48 @@
 /// `SigNode.Refined` peeling, and `d.type_own` closed-type skipping in `flow/folds.blood`.
 namespace blood.own;
 
+/// Empty `BodyDomains` (`type_own: []`) for unit-testing pure open-fold walks without precomputed
+/// ownership facts: `flow_may_borrow` returns `true` for every `TyId` and `fold_row_closed` stays
+/// empty.
+priv fn fff_empty_domains() -> BodyDomains {
+    BodyDomains {
+        tree: own_path_tree_new(),
+        type_own: [],
+        leaves: [],
+        local_root_cap: [],
+        place_crosses_linear: [],
+        view_slots: [],
+        view_slot_cross_block: [],
+        path_view_slot: [],
+        body_has_str_param: false,
+        blocks_count: 0u32,
+        ops_count: 0u32,
+        has_element_take: false,
+    }
+}
+
+/// Test-only adapter running `fold_pure_walk_key` with an empty `BodyDomains`.
+priv fn flow_folds_open_pure_walk(
+    g: blood.cfg.Cfg, env: blood.Sigs, mut memo: TypeMemo, mut cache: FoldsOpenMemo,
+    some_seen: Vec<u32>, key: ArgKey, depth: u32, target: FoldTarget = .Open,
+) -> FoldsOpenRes {
+    let d = fff_empty_domains()
+    let behind = folds_open_memo_new()
+    let ctx = FoldPureCtx { g, env, d, some_seen: some_seen.view_of(), target }
+    fold_pure_walk_key(ctx, mut memo, mut cache, mut behind, key, depth, .Raw)
+}
+
+/// Test-only adapter running `fold_pure_entry_in` with an empty `BodyDomains`.
+priv fn flow_folds_open_pure_entry(
+    g: blood.cfg.Cfg, env: blood.Sigs, mut memo: TypeMemo, mut cache: FoldsOpenMemo,
+    some_seen: Vec<u32>, key: ArgKey, depth: u32, target: FoldTarget = .Open,
+) -> bool {
+    let d = fff_empty_domains()
+    let behind = folds_open_memo_new()
+    let ctx = FoldPureCtx { g, env, d, some_seen: some_seen.view_of(), target }
+    fold_pure_entry_in(ctx, mut memo, mut cache, mut behind, key, depth)
+}
+
 priv fn fff_refined_sig(
     id: u64, generics: u64, nodes: Vec<blood.TyNode>, base: u64,
 ) -> blood.Sig {

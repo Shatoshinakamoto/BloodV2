@@ -38,7 +38,7 @@ priv fn FoldTarget.matches_param(t: FoldTarget) -> bool {
 }
 
 /// Reusable closed-component memo for pure (`at is None`) subtrees in `flow_folds_open`
-/// (shared per `FoldTarget` across a body via `FoldMemos`; `total_visits` resets per call)
+/// (shared across a body via `FoldMemos`; `total_visits` resets per call)
 /// (`O(V + E)`). Each opened nominal frame or compound `ArgKey` holds a `ClosedState`:
 /// `Unknown`, `Absent` (permanently `Absent` -- part of a closed subtree free of unstorable
 /// `Param`s, unreadable nodes, cuts, `Infer`/non-nominal rows, and `some_seen` back-edges at every
@@ -129,22 +129,39 @@ priv fn folds_open_enter_node(mut cache: FoldsOpenMemo, key: ArgKey) -> Option<F
     .None
 }
 
+/// Shared `flow_folds_open` key resolution: substitute `key` via `tm_arg` and peel leading
+/// `SigNode.Refined` wrappers via `own_unwrap_refined` without cloning `TyNode`.
+priv fn fold_resolve_key(
+    g: blood.cfg.Cfg, env: blood.Sigs, mut memo: TypeMemo, key: ArgKey, depth: u32,
+) -> Option<ArgKey> {
+    if depth >= MAX_TYPE_DEPTH { return .None }
+    let dh = g.header.hash
+    let raw = try { tm_arg(dh, g.types, env, 0, memo, key.home, key.ty)? }
+        catch { blood.Unsupported { .. } => return .None }
+    own_unwrap_refined(dh, g.types, env, mut memo, raw)
+}
+
 /// Shared `flow_folds_open` prologue: resolve `key`'s argument and unwrapped type node.
 /// `.None` is a cut or unreadable node, which each caller maps to its own fallback.
 priv fn fold_open_node(g: blood.cfg.Cfg, env: blood.Sigs, mut memo: TypeMemo, key: ArgKey, depth: u32) -> Option<(ArgKey, blood.TyNode)> {
-    if depth >= MAX_TYPE_DEPTH { return .None }
-    let dh = g.header.hash
-    let raw = try { tm_arg(dh, g.types, env, 0, memo, key.home, key.ty)? } catch { blood.Unsupported { .. } => return .None }
-    let a = own_unwrap_refined(dh, g.types, env, mut memo, raw) ?? return .None
-    let node = try { tm_node(dh, g.types, env, 0, memo, a.home, a.ty)? } catch { blood.Unsupported { .. } => return .None }
+    let a = fold_resolve_key(g, env, mut memo, key, depth) ?? return .None
+    let node = try { tm_node(g.header.hash, g.types, env, 0, memo, a.home, a.ty)? }
+        catch { blood.Unsupported { .. } => return .None }
     .Some((a, node))
+}
+
+/// The in-bounds `env` sig row of an opened memo frame (before checking generic arity, so callers
+/// that peel `SigNode.Refined` can borrow `env.sig_view` once).
+@inline
+priv fn fold_sig_row(env: blood.Sigs, memo: TypeMemo, fk: u64) -> Option<u64> {
+    let TypeTable.Sig { row } = memo.keys[fk].table else { return .None }
+    let r = row.to_u64()
+    if r >= env.sig_count() { .None } else { .Some(r) }
 }
 
 /// The `env` sig row of an opened memo frame, validated against its generic argument count.
 priv fn fold_open_sig(env: blood.Sigs, memo: TypeMemo, fk: u64) -> Option<u64> {
-    let TypeTable.Sig { row } = memo.keys[fk].table else { return .None }
-    let r = row.to_u64()
-    if r >= env.sig_count() { return .None }
+    let r = fold_sig_row(env, memo, fk) ?? return .None
     if memo.keys[fk].args.len() != env.sig_view(r).generics.len() { return .None }
     .Some(r)
 }
@@ -159,22 +176,15 @@ priv fn fold_variant_in_scope(scope: VariantScope, vi: u64) -> bool {
 priv struct FoldPureCtx {
     priv g: view blood.cfg.Cfg
     priv env: view blood.Sigs
-    priv d: Option<view BodyDomains>
+    priv d: view BodyDomains
     priv some_seen: [u32]
     priv target: FoldTarget
 }
 
-/// Remaining `Param` substitution and `Refined` peeling phase for one pure-walk position, matching
-/// `tm_arg` followed by `own_unwrap_refined` (`Raw -> Once -> Rigid`, and `Peeled` once
-/// `own_unwrap_refined_open_loop` has finished so a `Refined` wrapper cannot be re-entered).
+/// Whether a pure-walk position still needs `Param` resolution / `Refined` peeling (`Raw`) or has
+/// already passed through `fold_resolve_key` or `own_unwrap_refined_open_loop` (`Resolved`).
 @derive(Copy)
-priv enum FoldStep { Raw, Once, Rigid, Peeled }
-
-priv fn flow_folds_open_pure_walk(g: blood.cfg.Cfg, env: blood.Sigs, mut memo: TypeMemo, mut cache: FoldsOpenMemo, some_seen: Vec<u32>, key: ArgKey, depth: u32, target: FoldTarget = .Open) -> FoldsOpenRes {
-    let behind = folds_open_memo_new()
-    let ctx = FoldPureCtx { g, env, d: .None, some_seen: some_seen.view_of(), target }
-    fold_pure_walk_key(ctx, mut memo, mut cache, mut behind, key, depth, .Raw)
-}
+priv enum FoldStep { Raw, Resolved }
 
 /// Borrows `key.home`'s node table once and walks `key.ty` in place.
 priv fn fold_pure_walk_key(
@@ -207,24 +217,18 @@ priv fn fold_pure_walk_nodes(
     if depth >= MAX_TYPE_DEPTH { return .Cut }
     let i = blood.Ordinal.index(ty)
     if i >= nodes.len() { return .Cut }
-    if home == 0u32 && ctx.d is .Some(d) && !flow_may_borrow(d, ty) {
+    if home == 0u32 && !flow_may_borrow(ctx.d, ty) {
         return .Miss { hit_some: false }
     }
     let a = ArgKey { home, ty }
     match nodes[i] {
         // This body's rigid frame is `type_memo_new`'s first: a parameter there is the body's own.
         blood.TyNode.Param { index } => {
-            if step is .Raw | .Once {
-                let k = home.to_u64()
-                let ix = index.to_u64()
-                if ix < memo.keys[k].args.len() {
-                    let next = memo.keys[k].args[ix]
-                    let next_step: FoldStep = if step is .Raw { .Once } else { .Rigid }
-                    return fold_pure_walk_key(
-                        ctx, mut memo, mut cache, mut behind, next, depth, next_step,
-                    )
-                }
-                if !(memo.keys[k].table is TypeTable.Body) { return .Cut }
+            if step is .Raw {
+                let next = fold_resolve_key(ctx.g, ctx.env, mut memo, a, depth) ?? return .Cut
+                return fold_pure_walk_key(
+                    ctx, mut memo, mut cache, mut behind, next, depth, .Resolved,
+                )
             }
             if !ctx.target.matches_param() { return .Miss { hit_some: false } }
             let storable = home == 0u32
@@ -277,16 +281,15 @@ priv fn fold_pure_walk_nodes(
             .Miss { hit_some }
         }
         blood.TyNode.Named { slot, args } => {
-            if home != 0u32 && args.len() == 0u64 && ctx.d is .Some(d) && d.type_own.len() > 0u64 {
+            if home != 0u32 && args.len() == 0u64 && ctx.d.type_own.len() > 0u64 {
                 let table = memo.keys[home.to_u64()].table
                 let row = try { tm_row(ctx.g.header.hash, ctx.env, 0, table, slot)? }
                     catch { blood.Unsupported { .. } => return .Cut }
-                if fold_row_closed(ctx.g, ctx.env, d, mut cache.closed, row.to_u64()) {
+                if fold_row_closed(ctx.g, ctx.env, ctx.d, mut cache.closed, row.to_u64()) {
                     return .Miss { hit_some: false }
                 }
             }
-            let peel = !(step is .Peeled)
-            fold_pure_nominal(ctx, mut memo, mut cache, mut behind, a, peel, depth)
+            fold_pure_nominal(ctx, mut memo, mut cache, mut behind, a, step is .Raw, depth)
         }
         blood.TyNode.Variant => {
             fold_pure_nominal(ctx, mut memo, mut cache, mut behind, a, false, depth)
@@ -334,15 +337,15 @@ priv fn fold_pure_nominal(
             .Found => return .Found
         }
     }
-    let TypeTable.Sig { row } = memo.keys[fk].table else { return .Cut }
-    let r = row.to_u64()
-    if r >= ctx.env.sig_count() { return .Cut }
+    let r = fold_sig_row(ctx.env, memo, fk) ?? return .Cut
     let sig = ctx.env.sig_view(r)
     if peel_refined && sig.node is blood.SigNode.Refined { base, .. } {
         let .Some(unwrapped) = own_unwrap_refined_open_loop(
             dh, ctx.g.types, ctx.env, mut memo, a, base,
         ) else { return .Cut }
-        return fold_pure_walk_key(ctx, mut memo, mut cache, mut behind, unwrapped, depth, .Peeled)
+        return fold_pure_walk_key(
+            ctx, mut memo, mut cache, mut behind, unwrapped, depth, .Resolved,
+        )
     }
     if memo.keys[fk].args.len() != sig.generics.len() { return .Cut }
     if cache.total_visits >= FLOW_FOLDS_OPEN_VISIT_LIMIT { return .Cut }
@@ -381,12 +384,6 @@ priv fn fold_pure_nominal(
 /// Commits `local_frames`/`local_nodes` to `ClosedState.Absent` iff the closed component returns
 /// `Miss { hit_some: false }`; otherwise rolls back every `ClosedState.Visiting` entry to
 /// `ClosedState.Unknown`.
-priv fn flow_folds_open_pure_entry(g: blood.cfg.Cfg, env: blood.Sigs, mut memo: TypeMemo, mut cache: FoldsOpenMemo, some_seen: Vec<u32>, key: ArgKey, depth: u32, target: FoldTarget = .Open) -> bool {
-    let behind = folds_open_memo_new()
-    let ctx = FoldPureCtx { g, env, d: .None, some_seen: some_seen.view_of(), target }
-    fold_pure_entry_in(ctx, mut memo, mut cache, mut behind, key, depth)
-}
-
 priv fn fold_pure_entry_in(
     ctx: FoldPureCtx, mut memo: TypeMemo, mut cache: FoldsOpenMemo, mut behind: FoldsOpenMemo,
     key: ArgKey, depth: u32,
@@ -548,7 +545,7 @@ priv fn flow_folds_open_at_in(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains,
             }
             if some_seen.contains(id) {
                 if target is .Open { return false }
-                let pctx = FoldPureCtx { g, env, d: .Some(d), some_seen: [], target }
+                let pctx = FoldPureCtx { g, env, d, some_seen: [], target }
                 return fold_pure_entry_in(pctx, mut memo, mut cache, mut behind, a, depth)
             }
             let r = fold_open_sig(env, memo, fk) ?? return true
@@ -607,7 +604,7 @@ priv fn flow_folds_open_step(ctx: FlowFoldStepCtx, mut memo: TypeMemo, mut cache
         .None => {
             let seen: [u32] = if ctx.target is .Open { some_seen.view_of() } else { [] }
             let pctx = FoldPureCtx {
-                g: ctx.g, env: ctx.env, d: .Some(ctx.d), some_seen: seen, target: ctx.target,
+                g: ctx.g, env: ctx.env, d: ctx.d, some_seen: seen, target: ctx.target,
             }
             fold_pure_entry_in(pctx, mut memo, mut cache, mut behind, next, ctx.depth + 1u32)
         }
