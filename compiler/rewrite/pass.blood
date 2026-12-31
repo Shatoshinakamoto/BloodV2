@@ -34,10 +34,11 @@ pub enum Pass {
     CallableType
     AttributeSyntax
     DropBatches
+    FfiLinks
     BytesToVec
 }
 
-priv const PASSES: [(Pass, str); 9] = [
+priv const PASSES: [(Pass, str); 10] = [
     (.NamespaceSemicolon, "namespace-semicolon"),
     (.ExplicitVisibility, "explicit-visibility"),
     (.StripPriv, "strip-priv"),
@@ -46,6 +47,7 @@ priv const PASSES: [(Pass, str); 9] = [
     (.CallableType, "callable-type"),
     (.AttributeSyntax, "attribute-syntax"),
     (.DropBatches, "drop-batches"),
+    (.FfiLinks, "ffi-links"),
     (.BytesToVec, "bytes-to-vec"),
 ]
 
@@ -94,7 +96,7 @@ pub fn Pass.needs_resolve(pass: Pass) -> bool {
 /// Whether `pass` rewrites `package.blood` manifests using workspace file discovery (and therefore
 /// cannot run standalone via `Pass.run`).
 pub fn Pass.is_manifest(pass: Pass) -> bool {
-    pass is .DropBatches
+    pass is .DropBatches | .FfiLinks
 }
 
 /// Run a syntax-only built-in rewrite pass on one file's UTF-8 source text.
@@ -108,7 +110,7 @@ pub fn Pass.run(pass: Pass, text: str) -> Vec<SpanEdit> fails { Error } {
         .ExplicitVisibility => rewrite_visibility(text, tree, .Explicit)
         .StripPriv => rewrite_visibility(text, tree, .StripPriv)
         .BareMatchVariant => strip_bare_match_variants(text, tree)?
-        .LeadingDot | .DropBatches | .BytesToVec => fail resolve_required_error(pass)
+        .LeadingDot | .DropBatches | .FfiLinks | .BytesToVec => fail resolve_required_error(pass)
         .CallableType => rewrite_callable_types(text, tree)?
         .AttributeSyntax => rewrite_attribute_syntax(text, tree)?
     }
