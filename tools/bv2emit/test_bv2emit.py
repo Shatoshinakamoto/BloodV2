@@ -206,6 +206,42 @@ class Bv2EmitDifferentialTest(unittest.TestCase):
                     expected,
                 )
 
+            # 11. GLSL 450 compute shader -> SPIR-V validation (glslangValidator + spirv-val)
+            glslang = shutil.which("glslangValidator")
+            if glslang:
+                comp_f = d / "math_guard.comp"
+                spv_f = d / "math_guard.spv"
+                comp_f.write_text(emit(self.doc, "glsl"), encoding="utf-8")
+                subprocess.check_call([glslang, "-V", str(comp_f), "-o", str(spv_f)])
+                self.assertTrue(spv_f.exists() and spv_f.stat().st_size > 0)
+                spirv_val = shutil.which("spirv-val")
+                if spirv_val:
+                    subprocess.check_call([spirv_val, str(spv_f)])
+
+            # 12. LLVM IR (.ll -> .bc via llvm-as)
+            llvm_as = shutil.which("llvm-as")
+            if llvm_as:
+                ll_f = d / "math_guard.ll"
+                bc_f = d / "math_guard.bc"
+                ll_f.write_text(emit(self.doc, "llvm_ir"), encoding="utf-8")
+                subprocess.check_call([llvm_as, str(ll_f), "-o", str(bc_f)])
+                self.assertTrue(bc_f.exists() and bc_f.stat().st_size > 0)
+
+            # 13. POSIX sh (syntax + live execution, preferring MSYS2 /usr/bin/sh on Windows)
+            msys_sh = Path(r"C:\msys64\usr\bin\sh.exe")
+            sh_bin = str(msys_sh) if msys_sh.exists() else shutil.which("sh")
+            if sh_bin:
+                sh_f = d / "math_guard.sh"
+                sh_f.write_text(emit(self.doc, "sh"), encoding="utf-8")
+                subprocess.check_call([sh_bin, "-n", str(sh_f)])
+                self.assertEqual(subprocess.check_output([sh_bin, str(sh_f)], text=True).strip(), expected)
+                bad_doc = json.loads(json.dumps(self.doc))
+                bad_doc["entry"]["args"][2] = -5
+                bad_sh = d / "math_guard_bad.sh"
+                bad_sh.write_text(emit(bad_doc, "sh"), encoding="utf-8")
+                rc = subprocess.call([sh_bin, str(bad_sh)], stderr=subprocess.DEVNULL)
+                self.assertNotEqual(rc, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
