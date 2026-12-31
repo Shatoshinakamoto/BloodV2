@@ -1169,11 +1169,19 @@ test "TempDir.join resolves relative children and rejects escapes and invalid pa
         defer std.fs_ops.TempDir.close_quiet(move d)
         let flavor = std.path.host_flavor()
         let base = d.path().to_owned()
-        for good in ["leaf.txt", "a/b", "a..b", ".hidden"] {
+        let goods = [
+            "leaf.txt", "a/b", "a/b/c", "a..b", "dir/file..txt", ".hidden", "...", "a.../b",
+            "a\\b\\c", "a\\file..txt",
+        ]
+        for good in goods {
             let assert .Ok(joined) = try d.join(good)
             assert joined == std.path.join_in(flavor, base, good)
         }
-        for bad in ["", "/etc/passwd", "..", "a/../b", "a\\..\\b", "..\\a", "a\\..", "bad\0p"] {
+        let bads = [
+            "", "/abs", "/abs/x", "/etc/passwd", "..", "../a", "a/..", "a/../b", "a/b/../../c",
+            "a\\..\\b", "..\\a", "a\\..", "a/..\\b", "a\\../b", "bad\0p",
+        ]
+        for bad in bads {
             let assert .Err(err) = try d.join(bad)
             assert err.kind is .Invalid
             assert err.path == bad
@@ -1313,6 +1321,15 @@ test "TempDir.close refuses a directory replaced by another directory" {
         let assert .Err(lost_err) = lost_res
         assert lost_err.kind is .Denied
         assert std.sys.Fs.stat(lp)?.kind is .Dir
+
+        // A FileId appearing on close when creation reported none also fails Denied.
+        let gained = provide { NoFileIdFs } {
+            std.fs_ops.TempDir.create_in(outer_path, "gained_id")?
+        }
+        let gp = gained.path().to_owned()
+        let assert .Err(gained_err) = try std.fs_ops.TempDir.close(move gained)
+        assert gained_err.kind is .Denied
+        assert std.sys.Fs.stat(gp)?.kind is .Dir
 
         // A filesystem that never reports a FileId still cleans up normally.
         let no_id_path = provide { NoFileIdFs } {

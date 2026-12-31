@@ -65,19 +65,17 @@ pub fn TempDir.path(t: std.r#test.TempDir) -> str {
     t.inner.path().to_owned()
 }
 
-/// The path of `rel` inside the directory: `join("a/b")` is `<path>/a/b` (or `<path>\a/b` on
-/// Windows). An empty `rel`, one holding a NUL, an absolute or drive-prefixed one, and one with a
-/// `..` component (separated by `/` or `\`) all fail `Invalid` naming `rel`, so no caller can step
-/// outside the directory it was handed.
+/// The path of `rel` inside the directory, delegating to [[std.fs_ops.TempDir.join]]. Fails
+/// `Invalid` on empty, NUL, absolute, drive-prefixed, or `..` inputs. The check is lexical only
+/// and does not follow or reject existing child symlinks on disk.
 pub fn TempDir.join(t: std.r#test.TempDir, rel: str) -> str fails { std.sys.IoError } {
     std.fs_ops.TempDir.join(t.inner, rel)?
 }
 
-/// Removes the directory and everything under it. Before `remove_tree`, the path must be absolute,
-/// not a root, inside `root`, free of NUL, named like a temporary directory (`.` and
-/// `.blood-tmp-`), still a directory under `lstat`, and its own canonical path, so a path or
-/// ancestor swapped for a link fails `Denied` instead of deleting whatever it now reaches. A
-/// directory a test already removed is done, not a failure.
+/// Removes the directory and everything under it, delegating to [[std.fs_ops.TempDir.close]].
+/// Runs the same best-effort, path-based checks (including refusing a changed, missing, or newly
+/// reported [[std.sys.FileId]] with `Denied`, without holding an open directory descriptor). A
+/// directory already removed is done, not a failure.
 pub fn TempDir.close(move t: std.r#test.TempDir) needs { std.sys.Fs } fails { std.sys.IoError } {
     let TempDir { inner, path: _ } = t
     std.fs_ops.TempDir.close(move inner)?

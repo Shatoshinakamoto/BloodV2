@@ -475,13 +475,16 @@ pub fn TempDir.join(t: TempDir, rel: str) -> str fails { std.sys.IoError } {
 /// keeps the file on disk (leaving unlinking to `TempFile.remove`), `TempDir.close` deletes the
 /// directory tree. Call [[std.fs_ops.TempDir.keep]] to retain the directory instead.
 ///
-/// Before `remove_tree`, the path must be absolute, not a root, inside its root, free of NUL,
-/// named like a temporary directory (`.` and `.blood-tmp-`), still a directory under `lstat`,
-/// and its own canonical path, so a path or ancestor swapped for a link fails `Denied` instead
-/// of deleting whatever it now reaches. When the filesystem reported a [[std.sys.FileId]] at
-/// creation, `close` also fails `Denied` if the directory now has a different or missing
-/// `FileId`, leaving a replacement directory untouched. A directory already removed is done,
-/// not a failure.
+/// Before `remove_tree`, `close` runs a best-effort, path-based check: the path must be absolute,
+/// not a root, inside its root, free of NUL, named like a temporary directory (`.` and
+/// `.blood-tmp-`), still a directory under `std.sys.Fs.stat` (`lstat`), and its own canonical
+/// path, so a path or ancestor already swapped for a link fails `Denied`. It also compares
+/// `stat`'s [[std.sys.FileId]] against the one observed at creation and fails `Denied` on any
+/// change (different, missing, or newly reported), skipping `remove_tree` when a mismatch is
+/// detected. Because `TempDir` holds no open directory descriptor, this check cannot catch a
+/// replacement on a filesystem that never reports a `FileId`, an inode number recycled at the
+/// same path, or a concurrent swap between the `stat` check and `remove_tree`. A directory
+/// already removed is done, not a failure.
 pub fn TempDir.close(move t: TempDir) needs { std.sys.Fs } fails { std.sys.IoError } {
     let TempDir { path, root, id } = t
     let flavor: std.path.PathFlavor = std.path.host_flavor()
@@ -506,7 +509,7 @@ pub fn TempDir.close(move t: TempDir) needs { std.sys.Fs } fails { std.sys.IoErr
     if !(st.kind is std.sys.FileKind.Dir) {
         fail std.sys.io(std.sys.IoKind.Denied, path)
     }
-    if id is .Some(want) && st.file_id() != .Some(want) {
+    if st.file_id() != id {
         fail std.sys.io(std.sys.IoKind.Denied, path)
     }
     let canon: str = std.sys.Fs.resolve(path)?
