@@ -166,6 +166,12 @@ pub enum Cmd {
         @cli.Command(positional: true, help: "release-readme arguments", value_name: "ARG")
         args: Vec<str>,
     },
+    /// Smoke-test a Linux compiler release archive or check a packaged std-store proof; raw flags.
+    @cli.Command(help: "Smoke-test a Linux compiler release archive or check a packaged std-store proof (see release-smoke --help)")
+    ReleaseSmoke {
+        @cli.Command(positional: true, help: "release-smoke arguments", value_name: "ARG")
+        args: Vec<str>,
+    },
     /// Stamp release docs (`--stamp-doc`) or fetch prior releases (`--fetch-prev`); raw flags.
     @cli.Command(help: "Stamp release docs (--stamp-doc) or fetch prior releases (--fetch-prev)")
     StageCompilerShare {
@@ -528,6 +534,7 @@ pub fn exec_words(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sy
     // Commands below own their raw argv, so `receipt run -- CMD...` reaches CMD verbatim.
     if words.len() > 0u64 && words[0u64] == "build-prof" { return build_prof_words(words[1u64..words.len()]) }
     if words.len() > 0u64 && words[0u64] == "release-readme" { return release_readme_words(words[1u64..words.len()]) }
+    if words.len() > 0u64 && words[0u64] == "release-smoke" { return release_smoke_words(words[1u64..words.len()]) }
     if words.len() > 0u64 && words[0u64] == "stage-compiler-share" { return stage_compiler_share(words[1u64..words.len()]) }
     if words.len() > 0u64 && words[0u64] == "kaizen" { return run_kaizen(words[1u64..words.len()]) }
     if words.len() > 0u64 && words[0u64] == "receipt" { return run_receipt(words[1u64..words.len()]) }
@@ -592,6 +599,7 @@ pub fn exec_words(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sy
             }
         },
         Cmd.ReleaseReadme { args } => release_readme_words(args.view_of()),
+        Cmd.ReleaseSmoke { args } => release_smoke_words(args.view_of()),
         Cmd.StageCompilerShare { args } => stage_compiler_share(args.view_of()),
         Cmd.Kaizen { args } => run_kaizen(args.view_of()),
         Cmd.Receipt { args } => run_receipt(args.view_of()),
@@ -636,6 +644,7 @@ pub fn exec_words(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sy
 
 pub fn exec_raw(raw: [std.bytes.Bytes]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     if raw.len() > 0u64 && raw[0u64].view_of() == b"build-prof" { return build_prof_raw(raw[1u64..raw.len()]) }
+    if raw.len() > 0u64 && raw[0u64].view_of() == b"release-smoke" { return release_smoke_raw(raw[1u64..raw.len()]) }
     if raw.len() > 0u64 && raw[0u64].view_of() == b"stage-compiler-share" { return stage_compiler_share_raw(raw[1u64..raw.len()]) }
     if raw.len() > 0u64 && raw[0u64].view_of() == b"bench-tui-stack" { return bench_tui_stack_raw(raw[1u64..raw.len()]) }
     if raw.len() > 0u64 && raw[0u64].view_of() == b"bench-scheduler-eval" { return scheduler_eval_raw(raw[1u64..raw.len()]) }
