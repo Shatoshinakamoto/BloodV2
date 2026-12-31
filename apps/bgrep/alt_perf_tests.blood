@@ -635,3 +635,58 @@ test "bgrep: folded lead literals, AsciiOnly guard, and dense Tail/span handoff"
         _ => assert false,
     }
 }
+
+test "bgrep: repeated fold probe, multi-byte Teddy routing, and dense inner handoff" {
+    // 1. Repeated folded needles use endpoint pair probes; 1-byte needles stay single-byte.
+    let pa = make_lit_probe(b"aaaa", true)
+    assert pa.has_pair && pa.k1 == 0u64 && pa.k2 == 3u64 && pa.c1 == 'a' && pa.c2 == 'a'
+    let pz = make_lit_probe(b"zzzz", true)
+    assert pz.has_pair && pz.k1 == 0u64 && pz.k2 == 3u64 && pz.c1 == 'z' && pz.c2 == 'z'
+    assert !make_lit_probe(b"a", true).has_pair
+    let rep_h = "aaa\naAaA\nzzz\nZzZz!\n"
+    assert whole_out(rep_h.clone(), argv_opts(["-I", "-N", "-i", "a{4}"])?)? == "aAaA\n"
+    assert whole_out(rep_h.clone(), argv_opts(["-I", "-N", "-i", "-o", "z{4}"])?)? == "ZzZz\n"
+    assert whole_out(rep_h, argv_opts(["-I", "-N", "-i", "-v", "-c", "a{4}"])?)? == "3\n"
+    assert whole_out("aAaA\r\naaa\r\n", argv_opts(["-I", "-N", "--crlf", "-i", "-o", "a{4}"])?)? == "aAaA\r\n"
+
+    // 2. 1-byte-prefix class expansion, symmetric fold, and Unicode twins across -o/-v/--crlf.
+    let ls = std.text.from_scalar(0x017fu32)
+    let kv = std.text.from_scalar(0x212au32)
+    let ch = "svc=1 s12\nS9\n${ls}0\n${kv}0\nreq=1 q7\nerror5\nQ8 x0\n"
+    assert whole_out(ch.clone(), argv_opts(["-I", "-N", "-o", "s[0-9]+"])?)? == "s12\n"
+    assert whole_out(ch.clone(), argv_opts(["-I", "-N", "-i", "-o", "s[0-9]+"])?)? == "s12\nS9\n${ls}0\n"
+    assert whole_out(ch.clone(), argv_opts(["-I", "-N", "-o", "q[0-9]|error[0-9]"])?)? == "q7\nerror5\n"
+    assert whole_out(ch.clone(), argv_opts(["-I", "-N", "-v", "-c", "q[0-9]|error[0-9]"])?)? == "5\n"
+    assert whole_out(ch.clone(), argv_opts(["-I", "-N", "-i", "-o", "[qxzj][0-9]+"])?)? == "q7\nQ8\nx0\n"
+    assert whole_out(ch, argv_opts(["-I", "-N", "-i", "-o", "[sk][0-9]"])?)? == "s1\nS9\n${ls}0\n${kv}0\n"
+    assert whole_out("s12\r\nq7\r\n", argv_opts(["-I", "-N", "--crlf", "-o", "q[0-9]|error[0-9]"])?)? == "q7\r\n"
+
+    // 3. Dense prefix-anchored handoff resumes at line_begin so a later match on the 64th-miss line survives.
+    let db = std.bytes.Bytes.with_capacity(120u64 * 36u64)
+    for i in 0u64..120u64 {
+        if i == 63u64 {
+            db.push_str("2026 level=INFO level=a@b\n")
+        } else if i == 119u64 {
+            db.push_str("2026 trace=1 level=ok@end\n")
+        } else {
+            db.push_str("2026 level=INFO trace=000\n")
+        }
+    }
+    let dd = db.to_str()?
+    assert whole_out(dd.clone(), argv_opts(["-I", "-N", "-n", "level=[^ ]*@"])?)? == "64:2026 level=INFO level=a@b\n120:2026 trace=1 level=ok@end\n"
+    assert whole_out(dd.clone(), argv_opts(["-I", "-N", "-o", "level=[^ ]*@"])?)? == "level=a@\nlevel=ok@\n"
+    assert whole_out(dd.clone(), argv_opts(["-I", "-N", "-v", "-c", "level=.*@"])?)? == "118\n"
+    assert whole_out(dd.clone(), argv_opts(["-I", "-N", "-c", "2026.*@"])?)? == "2\n"
+    assert whole_out(dd.clone(), argv_opts(["-I", "-N", "-c", "(?:le|tr).*@"])?)? == "2\n"
+    assert whole_out(dd.clone(), argv_opts(["-I", "-N", "-o", "(?:le|tr).*@"])?)? == "level=INFO level=a@\ntrace=1 level=ok@\n"
+    assert whole_out("level=INFO\n@\n", argv_opts(["-I", "-N", "-U", "(?s)level=.*@"])?)? == "level=INFO\n@\n"
+    assert whole_out("level=a@\r\nlevel=b\r\n", argv_opts(["-I", "-N", "--crlf", "-o", "level=.*@"])?)? == "level=a@\r\n"
+    match Engine.new(argv_opts(["-I", "-N", "(?:le|tr).*@"])?)? {
+        Engine.Regex { matcher, ascii_matcher, anchor, hints, hint_plan, slice, whole_buf_ok, .. } => {
+            let spy = SpanSpySink {}
+            drive_regex_lines_from(dd, 0u64, matcher, ascii_matcher, anchor, hints, hint_plan, slice is LineSlice.Tail, MatchFlags { fold: false, word: false, spans: false }, .None, mut spy, whole_buf_ok)
+            assert spy.tail_calls == 64u64 && spy.span_calls == 1u64
+        },
+        _ => assert false,
+    }
+}

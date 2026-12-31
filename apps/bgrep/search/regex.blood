@@ -247,7 +247,7 @@ priv fn suffix_check_ok(data: [u8], pos: u64, sc: SuffixCheck) -> bool {
 /// Single leading-literal regex scan paired with a precompiled anchored flat DFA for `^(?:q)`,
 /// adaptive column reprobe on prefix misses, inline `suffix_check`, and `alt_req_plan` fallback.
 @overflow(wrap)
-priv fn drive_regex_prefix_anchored<S: MatchSink>(data: [u8], m: regex.Matcher, ascii_m: Option<regex.Matcher>, anchor: Option<AnchorWindow>, am: regex.Matcher, hint: [u8], skip: u64, suffix_check: Option<SuffixCheck>, alt_req_plan: Option<AltPlan>, flags: MatchFlags, limit: Option<u64>, mut sink: S) {
+priv fn drive_regex_prefix_anchored<S: MatchSink>(data: [u8], m: regex.Matcher, ascii_m: Option<regex.Matcher>, anchor: Option<AnchorWindow>, am: regex.Matcher, hint: [u8], skip: u64, suffix_check: Option<SuffixCheck>, alt_req_plan: Option<AltPlan>, flags: MatchFlags, limit: Option<u64>, mut sink: S, whole_buf_ok: bool = false) {
     let mlen: u64 = hint.len()
     if budget_spent(limit) || mlen < 2u64 || skip > mlen || data.len() < mlen || std.bytes.find_byte(hint, 0u64, mlen, NL) < mlen { return }
     let pr: LitScanProbe = make_lit_probe(hint, false)
@@ -259,6 +259,15 @@ priv fn drive_regex_prefix_anchored<S: MatchSink>(data: [u8], m: regex.Matcher, 
     let use_rare: bool = starts >= 256u64 && regex.BYTE_FREQ[c1.to_u64()].to_u64() <= 64u64
     let at: u64 = 0u64; let events: u64 = 0u64; let lit_fp: u64 = 0u64; let re_miss: u64 = 0u64; let reprobes: u8 = 0u8
     let try_alt: bool = alt_req_plan is Option.Some(ap) && !ap.each
+    let has_rarer_pf: bool = match m.prefilter() {
+        .Byte { anchor: pa, .. } => {
+            let pf_f: u64 = if pa.fold { freq_fold(pa.b) } else { regex.BYTE_FREQ[pa.b.to_u64()].to_u64() }
+            pf_f < regex.BYTE_FREQ[c1.to_u64()].to_u64() && pf_f < regex.BYTE_FREQ[c2.to_u64()].to_u64()
+        },
+        _ => false,
+    }
+    let can_wb: bool = (alt_req_plan is Option.None) && whole_buf_ok && !flags.crlf && has_rarer_pf
+    let try_handoff: bool = try_alt || can_wb
     while at < starts {
         let hit: u64 = if use_rare { next_byte_hit256(a, at, c1) } else { next_pair_hit128(a, b, at, c1, c2) }
         if hit >= starts { return }
@@ -286,18 +295,24 @@ priv fn drive_regex_prefix_anchored<S: MatchSink>(data: [u8], m: regex.Matcher, 
             } else {
                 re_miss += 1u64
                 at = hit + 1u64
-                if try_alt && re_miss >= 64u64 && at < re_miss * 512u64 {
-                    try_alt = false
-                    let pri_bph: u64 = at / re_miss
-                    let alt_flags: MatchFlags = MatchFlags { fold: false, ..flags }
-                    let (next_cur, keep_alt) = trial_alt_req_plan(data, line_begin(data, hit), pri_bph, 4u64, 1u64, m, ascii_m, anchor, alt_req_plan, alt_flags, limit, mut sink)
-                    if next_cur >= data.len() { return }
-                    if keep_alt {
-                        drive_regex_lines_from(data, next_cur, m, ascii_m, anchor, [], alt_req_plan, false, alt_flags, limit, mut sink)
+                if try_handoff && re_miss >= 64u64 && at < re_miss * 512u64 {
+                    try_handoff = false
+                    if try_alt {
+                        let pri_bph: u64 = at / re_miss
+                        let alt_flags: MatchFlags = MatchFlags { fold: false, ..flags }
+                        let (next_cur, keep_alt) = trial_alt_req_plan(data, line_begin(data, hit), pri_bph, 4u64, 1u64, m, ascii_m, anchor, alt_req_plan, alt_flags, limit, mut sink)
+                        if next_cur >= data.len() { return }
+                        if keep_alt {
+                            drive_regex_lines_from(data, next_cur, m, ascii_m, anchor, [], alt_req_plan, false, alt_flags, limit, mut sink)
+                            return
+                        }
+                        at = next_cur
+                        if at >= starts { return }
+                    } else {
+                        // Resume from the start of the current line so a later match on it is kept.
+                        let _ = drive_regex_whole_buf_from(data, line_begin(data, hit), m, ascii_m, anchor, flags, limit, 0u64, mut sink)
                         return
                     }
-                    at = next_cur
-                    if at >= starts { return }
                 }
             }
         }
@@ -505,7 +520,7 @@ pub fn drive_regex_lines<S: MatchSink>(data: [u8], m: regex.Matcher, ascii_m: Op
     drive_regex_lines_from(data, 0u64, m, ascii_m, anchor, hints, hint_plan, tail_ok, flags, limit, mut sink)
 }
 
-priv fn drive_regex_lines_from<S: MatchSink>(data: [u8], start_cursor: u64, m: regex.Matcher, ascii_m: Option<regex.Matcher>, anchor: Option<AnchorWindow>, hints: Vec<Vec<u8>>, hint_plan: Option<AltPlan>, tail_ok: bool, flags: MatchFlags, limit: Option<u64>, mut sink: S) {
+priv fn drive_regex_lines_from<S: MatchSink>(data: [u8], start_cursor: u64, m: regex.Matcher, ascii_m: Option<regex.Matcher>, anchor: Option<AnchorWindow>, hints: Vec<Vec<u8>>, hint_plan: Option<AltPlan>, tail_ok: bool, flags: MatchFlags, limit: Option<u64>, mut sink: S, whole_buf_ok: bool = false) {
     if budget_spent(limit) { return }
     let use_plan: bool = hint_plan is Option.Some(hp) && !hp.each
     let cached: Vec<u64> = Vec.new()
@@ -513,6 +528,8 @@ priv fn drive_regex_lines_from<S: MatchSink>(data: [u8], start_cursor: u64, m: r
         for _i in 0..hints.len() { cached.push(NO_POS) }
     }
     let cursor: u64 = start_cursor; let mode: u8 = 0u8; let fp_streak: u64 = 0
+    let hits: u64 = 0u64
+    let try_wb: bool = whole_buf_ok && !flags.crlf
     while cursor < data.len {
         let best: u64 = next_hint_pos(data, cursor, hints, hint_plan, mut cached, flags.fold, mut mode, mut fp_streak)
         if best >= data.len { break }
@@ -525,6 +542,17 @@ priv fn drive_regex_lines_from<S: MatchSink>(data: [u8], start_cursor: u64, m: r
         }
         if line_end >= data.len { break }
         cursor = line_end + 1
+        if try_wb {
+            hits += 1u64
+            let span: u64 = cursor - start_cursor
+            if hits >= 64u64 && span < hits * 512u64 {
+                let min_bph: u64 = if flags.spans { (span / hits) * 2u64 } else { 0u64 }
+                let next: u64 = drive_regex_whole_buf_from(data, cursor, m, ascii_m, anchor, flags, limit, min_bph, mut sink)
+                if next >= data.len() { return }
+                try_wb = false
+                cursor = next
+            }
+        }
     }
 }
 
@@ -688,7 +716,7 @@ priv fn drive_regex_dispatch<S: MatchSink>(data: [u8], m: regex.Matcher, ascii_m
         if alt_req_plan is Option.Some {
             drive_regex_lines_adaptive(data, m, ascii_m, anchor, hints, hint_plan, alt_req_plan, slice is LineSlice.Tail, flags, limit, mut sink)
         } else {
-            drive_regex_lines(data, m, ascii_m, anchor, hints, hint_plan, slice is LineSlice.Tail, flags, limit, mut sink)
+            drive_regex_lines_from(data, 0u64, m, ascii_m, anchor, hints, hint_plan, slice is LineSlice.Tail, flags, limit, mut sink, whole_buf_ok)
         }
         return
     }
@@ -728,12 +756,26 @@ priv fn drive_regex_dispatch<S: MatchSink>(data: [u8], m: regex.Matcher, ascii_m
     drive_regex_all(data, m, ascii_m, anchor, flags, limit, mut sink)
 }
 
+@inline
+priv fn any_single_byte_hint(hints: Vec<Vec<u8>>) -> bool {
+    for i in 0..hints.len() {
+        if hints[i].len() == 1u64 { return true }
+    }
+    false
+}
+
 /// Scans one block with the DFA, choosing ASCII bypass, full Teddy, leading-literal, hint-lines, AST prefilter, or full scan.
 priv fn drive_regex_block<S: MatchSink>(data: [u8], m: regex.Matcher, ascii_m: Option<regex.Matcher>, anchor: Option<AnchorWindow>, hints: Vec<Vec<u8>>, hint_plan: Option<AltPlan>, alt_req_plan: Option<AltPlan>, hint_domain: regex.HaystackKind, slice: LineSlice, flags: MatchFlags, limit: Option<u64>, whole_buf_ok: bool, mut sink: S) {
     let has_hints: bool = hints.len() > 0
     let ascii_only: bool = hint_domain is .AsciiOnly
-    if whole_buf_ok && !flags.crlf && m.has_teddy() && m.teddy_is_full() {
-        if !has_hints || ascii_only || (flags.fold && !flags.ascii_fold && any_needs_uni_fold(hints)) {
+    if whole_buf_ok && !flags.crlf {
+        if m.has_teddy() && m.teddy_is_full() {
+            if !has_hints || ascii_only || (flags.fold && !flags.ascii_fold && any_needs_uni_fold(hints)) {
+                drive_regex_whole_buf(data, m, ascii_m, anchor, flags, limit, mut sink)
+                return
+            }
+        }
+        if m.has_multi_byte_teddy() && any_single_byte_hint(hints) {
             drive_regex_whole_buf(data, m, ascii_m, anchor, flags, limit, mut sink)
             return
         }

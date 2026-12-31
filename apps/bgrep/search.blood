@@ -396,7 +396,7 @@ priv fn drive_engine<S: MatchSink>(data: [u8], e: Engine, flags: MatchFlags, inn
             }
             if !flags.spans && !flags.word && !flags.crlf && !hint_fold && (slice is LineSlice.Tail) && hints.len() == 1u64 {
                 if anchored_matcher is Option.Some(am) {
-                    drive_regex_prefix_anchored(data, matcher, ascii_matcher, anchor, am, hints[0].view_of(), anchored_skip, suffix_check, alt_req_plan, MatchFlags { fold: hint_fold, ..flags }, inner, mut sink)
+                    drive_regex_prefix_anchored(data, matcher, ascii_matcher, anchor, am, hints[0].view_of(), anchored_skip, suffix_check, alt_req_plan, MatchFlags { fold: hint_fold, ..flags }, inner, mut sink, whole_buf_ok)
                     return false
                 }
             }
