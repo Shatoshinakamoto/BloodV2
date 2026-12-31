@@ -1,21 +1,23 @@
 /// Unit tests for `TrapMode.Abort` lowering, runtime stubs, library refusal, and key isolation.
-namespace compiler;
+namespace compiler
 
 test "unit_emitter_id_trap and rt_input_key isolate TrapMode.Abort idempotently" {
     let base = test_emitter_id(77, "-O3")?
-    let h_base = hash_hex(unit_blob_key("b2.trap.test.v1", base, "x"), 64)
+    let h_base = hash_hex(unit_blob_key("blood.trap.test.v1", base, "x"), 64)
     let e_bl = unit_emitter_id_trap(base, .Blame)
     let e_br = unit_emitter_id_trap(base, .Brief)
-    assert hash_hex(unit_blob_key("b2.trap.test.v1", e_bl, "x"), 64) == h_base
-    assert hash_hex(unit_blob_key("b2.trap.test.v1", e_br, "x"), 64) == h_base
+    assert hash_hex(unit_blob_key("blood.trap.test.v1", e_bl, "x"), 64) == h_base
+    assert hash_hex(unit_blob_key("blood.trap.test.v1", e_br, "x"), 64) == h_base
     let ab = unit_emitter_id_trap(base, .Abort)
     assert ab.tool_flags == "-O3;trap=abort"
-    let h_ab = hash_hex(unit_blob_key("b2.trap.test.v1", ab, "x"), 64)
+    let h_ab = hash_hex(unit_blob_key("blood.trap.test.v1", ab, "x"), 64)
     assert h_ab != h_base
     let ab2 = unit_emitter_id_trap(ab, .Abort)
-    assert hash_hex(unit_blob_key("b2.trap.test.v1", ab2, "x"), 64) == h_ab
+    assert hash_hex(unit_blob_key("blood.trap.test.v1", ab2, "x"), 64) == h_ab
     let san_ab = unit_emitter_id_trap(unit_emitter_id_sanitizer(base, .Address), .Abort)
     assert san_ab.tool_flags == "-O3;sanitizer=asan;trap=abort"
+    let san_ab2 = unit_emitter_id_trap(unit_emitter_id_sanitizer(san_ab, .Address), .Abort)
+    assert san_ab2.tool_flags == "-O3;sanitizer=asan;trap=abort"
     let re = unit_emitter_id_trap(test_emitter_id(77, "my_trap=x;trap=old;-O3")?, .Abort)
     assert re.tool_flags == "my_trap=x;-O3;trap=abort"
 

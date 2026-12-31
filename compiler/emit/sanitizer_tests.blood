@@ -701,36 +701,30 @@ test "TrapMode.Abort isolates object receipt scopes, glue prefixes, and pending 
         let g_ab = obj_receipt_glue_prefix(target, em_ab, .Strip)
         assert g_st != g_ab
 
-        let rt0 = compiler.RtInput {
-            target: target.clone(), arena_capacity_bytes: 0u64, unchecked_bounds: false,
-        }
-        let k0 = compiler.rt_input_key(rt0, em)
-        let tbl = EmitFrozenTable {
-            target: target.clone(), emitter: em, unchecked_bounds: false,
-            recoverable_handles: false, rt_bindings: [], rt_callees: [], rt_failures: [],
-            rt_by_name: [], callees: [], consts: [], nominals: [],
-        }
-        let inp = ed_release_input(move tbl, Map.new())
-        inp.pending = .Some(PendingShards { rt: rt0, consts: Map.new() })
-        inp.rt_unit.key = k0
-        assert emit_apply_trap_input(mut inp) is .None
-        inp.trap = .Abort
-        let .Some(k1) = emit_apply_trap_input(mut inp) else { assert false; return }
-        let h0 = compiler.hash_hex(k0, 64)
-        let h1 = compiler.hash_hex(k1, 64)
-        assert h1 != h0 && compiler.hash_hex(inp.rt_unit.key, 64) == h1
-        assert inp.table.trap is .Abort
-        assert inp.table.emitter.tool_flags == em_ab.tool_flags
-        let bh_in = compiler.hash_hex(inp.table.emitter.binary_hash, 64)
-        assert bh_in == compiler.hash_hex(em_ab.binary_hash, 64)
-        assert emit_empty_frozen_table(inp.table).trap is .Abort
-        let slim = emit_direct_wave_slim(inp.table, Set.new(), Set.new())
+        let p_bl = blood.query.ClosedBundle { units: [], ..efc_label_prog() }
+        let p_ab = blood.query.ClosedBundle { units: [], ..efc_label_prog() }
+        let (_, inp_bl, _) = emit_build_direct_input_scanned_labeled_for(
+            move p_bl, rel, "clang", cc, "", em, 1u64, .None, false, Map.new(), false, false,
+        )?
+        let (plan_ab, inp_ab, _) = emit_build_direct_input_scanned_labeled_for(
+            move p_ab, rel, "clang", cc, "", em_ab, 1u64, .None, false, Map.new(), false, true,
+            .Drop, .Abort,
+        )?
+        assert inp_bl.table.trap is .Blame && inp_ab.table.trap is .Abort
+        assert compiler.hash_hex(inp_bl.rt_unit.key, 64) != compiler.hash_hex(inp_ab.rt_unit.key, 64)
+        let .Some(pend) = inp_ab.pending else { assert false; return }
+        assert pend.rt.trap is .Abort
+        let want_k = compiler.rt_input_key(pend.rt, em_ab)
+        assert compiler.hash_hex(inp_ab.rt_unit.key, 64) == compiler.hash_hex(want_k, 64)
+        let saw_rt = for sh in plan_ab.shards {
+            if sh.kind is ShardKind.RtShard { break sh.spec_digest.eq(blood.Hash.of_def(want_k)) }
+        } else { false }
+        assert saw_rt
+        assert emit_empty_frozen_table(inp_ab.table).trap is .Abort
+        let slim = emit_direct_wave_slim(inp_ab.table, Set.new(), Set.new())
         assert slim.trap is .Abort
         assert emit_direct_worker_ctx_from_table(move slim)?.trap is .Abort
-        let .Some(k2) = emit_apply_trap_input(mut inp) else { assert false; return }
-        assert compiler.hash_hex(k2, 64) == h1
-        if inp.pending is .Some(p) { assert p.rt.trap is .Abort } else { assert false }
-        let spec = emit_backing_spec_for_std_archive(inp.cc, rel, false)
-        assert !std_archive_gates_ok(inp, .Executable, true, "", spec)
+        let spec = emit_backing_spec_for_std_archive(inp_ab.cc, rel, false)
+        assert !std_archive_gates_ok(inp_ab, .Executable, true, "", spec)
     }
 }

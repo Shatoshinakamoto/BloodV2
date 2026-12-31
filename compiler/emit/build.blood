@@ -738,7 +738,7 @@ pub fn emit_with_sources_for_build_archived(
         move prog, purpose, cc_path, cc.clone(), objs_dir, eff_emitter, emit_width(),
         host_cache, !emit_receipt_oracle(cold_oracle), nominal_labels,
         !(host_cache_access is HostCacheAccess.ReadOnly),
-        locate is compiler.LocateMode.Strip, row_stamps,
+        locate is compiler.LocateMode.Strip, row_stamps, trap,
     )?
     let t_plan_end = std.rt.monotonic_ns()
     inp.host_cache_access = host_cache_access
@@ -757,8 +757,6 @@ pub fn emit_with_sources_for_build_archived(
     inp.cold_oracle = cold_oracle
     inp.locate = locate
     inp.sanitizer = sanitizer
-    inp.trap = trap
-    inp.table.trap = trap
     let std_archive_path: Option<str> = match std_archive {
         Option.Some(aref) => if cc.trust is .Verified { std_archive_try_apply_with_sources(mut plan, mut inp, aref, purpose, kind, const_trap_none, cc, sources) } else { Option<str>.None }
         Option.None => Option<str>.None

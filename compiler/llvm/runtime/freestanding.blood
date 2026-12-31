@@ -755,13 +755,11 @@ priv fn push_freestanding_traps_and_fail(
     ])
     if trap is TrapMode.Abort {
         push_abort_trap_stubs(mut out, link, target)
-        out.push("define ${link}void @__blood_fail_report() cold noreturn noinline #0 {\n")
-        out.push("entry:\n  call void @__blood_wasm_record_trap(i32 255, ptr @.rt_site) #1\n")
-        out.push("  unreachable\n}\n\n")
-        return
+    } else {
+        push_rt_trap(mut out, link, trap_opts)
     }
-    push_rt_trap(mut out, link, trap_opts)
     out.push("define ${link}void @__blood_fail_report() cold noreturn noinline #0 {\nentry:\n  call void @__blood_wasm_record_trap(i32 255, ptr @.rt_site) #1\n  unreachable\n}\n\n")
+    if trap is TrapMode.Abort { return }
     let names = trap_names()
     let ovf_d: u64 = for i in 0..names.len() { if names[i] == "integer_overflow" { break i + 1 } } else { 1 }
     for i in 0..names.len() {

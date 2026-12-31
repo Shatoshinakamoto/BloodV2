@@ -363,10 +363,7 @@ priv fn push_abort_trap_stubs(mut out: str, link: str, target: LlvmTarget) {
     let wasm = target_is_wasm(target)
     if wasm { ensure_wasm_latch_runtime(mut out, link) }
     let body = if wasm { "  $WASM_LATCH_RETIRE_IR\n$SIGNAL_TRAP_IR" } else { SIGNAL_TRAP_IR }
-    push_cstr_global(mut out, "@.rt_site_name", "<std.rt>")
-    out.push("@.rt_site = private unnamed_addr constant { i32, i32 } ")
-    out.push("{ i32 trunc (i64 sub (i64 ptrtoint (ptr @.rt_site_name to i64), ")
-    out.push("i64 ptrtoint (ptr @.rt_site to i64)) to i32), i32 0 }, align 4\n")
+    push_rt_site_global(mut out)
     let attrs = "cold noreturn noinline #0"
     out.push("define ${link}void @__blood_rt_trap(i8 %kind, i64 %site) $attrs {\n")
     out.push("entry:\n${body}}\n\n")

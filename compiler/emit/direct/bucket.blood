@@ -51,7 +51,7 @@ pub struct DirectWorkerCtx {
     debug_labels: Map<blood.link.LayoutId, str> = Map.new()
     target: str, emitter: compiler.UnitEmitterId,
     opts: blood.link.UnitDirectOptions, rt_table: Vec<compiler.UnitRtDecl>, rt_by_name: Map<str, blood.link.UnitId>, env: blood.link.DirectEmitEnv,
-    trap: compiler.TrapMode = compiler.TrapMode.Blame,
+    priv trap: compiler.TrapMode = compiler.TrapMode.Blame,
 }
 
 priv struct WorkerDecodedLeaf {
