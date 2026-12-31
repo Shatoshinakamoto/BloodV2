@@ -1167,10 +1167,11 @@ test "TempDir.join resolves relative children and rejects escapes and invalid pa
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let d = std.fs_ops.TempDir.create("fs_ops_join")?
         defer std.fs_ops.TempDir.close_quiet(move d)
+        let flavor = std.path.host_flavor()
         let base = d.path().to_owned()
         for good in ["leaf.txt", "a/b", "a..b", ".hidden"] {
             let assert .Ok(joined) = try d.join(good)
-            assert joined == std.path.join(base, good)
+            assert joined == std.path.join_in(flavor, base, good)
         }
         for bad in ["", "/etc/passwd", "..", "a/../b", "a\\..\\b", "..\\a", "a\\..", "bad\0p"] {
             let assert .Err(err) = try d.join(bad)
@@ -1223,6 +1224,107 @@ test "TempDir.close removes a nested tree, ignores missing dirs, and refuses a s
     }
 }
 
+priv layer NoFileIdFs: std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        let st = std.sys.Fs.stat(path)?
+        std.sys.Stat { inode: 0, inode_hi: 0, ..st }
+    }
+    ..
+}
+
+test "TempDir.close refuses a directory replaced by another directory" {
+    // MemFs is POSIX-flavored while TempDir canonicalizes with the host flavor.
+    if !(std.os.target() is .Windows) {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/vtmp")?
+            let a = std.fs_ops.TempDir.create_in("/vtmp", "reuse")?
+            let ap = a.path().to_owned()
+            let a_id = {
+                errdefer std.fs_ops.TempDir.close_quiet(move a)
+                let st = std.sys.Fs.lstat(ap)?
+                std.sys.Fs.remove_tree(ap)?
+                st.file_id()
+            }
+            let b = {
+                errdefer std.fs_ops.TempDir.close_quiet(move a)
+                std.fs_ops.TempDir.create_in("/vtmp", "reuse")?
+            }
+            let bp = b.path().to_owned()
+            assert bp == ap
+            let marker = {
+                errdefer std.fs_ops.TempDir.close_quiet(move b)
+                errdefer std.fs_ops.TempDir.close_quiet(move a)
+                let b_id = std.sys.Fs.lstat(bp)?.file_id()
+                assert a_id is .Some
+                assert b_id is .Some
+                assert b_id != a_id
+                let m = b.join("keep.txt")?
+                std.sys.Fs.write_atomic(m, "from-b")?
+                m
+            }
+            let close_a = try std.fs_ops.TempDir.close(move a)
+            {
+                errdefer std.fs_ops.TempDir.close_quiet(move b)
+                let assert .Err(err) = close_a
+                assert err.kind is .Denied
+                assert std.sys.Fs.read_text(marker)? == "from-b"
+            }
+            std.fs_ops.TempDir.close(move b)?
+            assert !std.sys.Fs.exists(bp)?
+        }
+    }
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let flavor = std.path.host_flavor()
+        let outer = std.fs_ops.TempDir.create("fs_ops_replace_outer")?
+        defer std.fs_ops.TempDir.close_quiet(move outer)
+        let outer_path = outer.path().to_owned()
+
+        // Create both directories before removing `a` so the OS cannot recycle `a`'s FileId.
+        let a = std.fs_ops.TempDir.create_in(outer_path, "orig")?
+        let ap = a.path().to_owned()
+        let b = {
+            errdefer std.fs_ops.TempDir.close_quiet(move a)
+            std.fs_ops.TempDir.create_in(outer_path, "other")?
+        }
+        let bp = std.fs_ops.TempDir.keep(move b)
+        {
+            errdefer std.fs_ops.TempDir.close_quiet(move a)
+            let a_id = std.sys.Fs.lstat(ap)?.file_id()
+            let b_id = std.sys.Fs.lstat(bp)?.file_id()
+            assert a_id is .Some
+            assert b_id is .Some
+            assert b_id != a_id
+            let b_marker = std.path.join_in(flavor, bp, "marker.txt")
+            std.sys.Fs.write_atomic(b_marker, "live")?
+            std.sys.Fs.remove_tree(ap)?
+            std.sys.Fs.rename(bp, ap)?
+        }
+        let assert .Err(err) = try std.fs_ops.TempDir.close(move a)
+        assert err.kind is .Denied
+        let moved_marker = std.path.join_in(flavor, ap, "marker.txt")
+        assert std.sys.Fs.read_text(moved_marker)? == "live"
+        std.sys.Fs.remove_tree(ap)?
+        assert !std.sys.Fs.exists(ap)?
+
+        // A previously reported FileId disappearing on close also fails Denied.
+        let lost = std.fs_ops.TempDir.create_in(outer_path, "lost_id")?
+        let lp = lost.path().to_owned()
+        let lost_res = provide { NoFileIdFs } { try std.fs_ops.TempDir.close(move lost) }
+        let assert .Err(lost_err) = lost_res
+        assert lost_err.kind is .Denied
+        assert std.sys.Fs.stat(lp)?.kind is .Dir
+
+        // A filesystem that never reports a FileId still cleans up normally.
+        let no_id_path = provide { NoFileIdFs } {
+            let d = std.fs_ops.TempDir.create_in(outer_path, "no_id")?
+            let dp = d.path().to_owned()
+            std.fs_ops.TempDir.close(move d)?
+            dp
+        }
+        assert !std.sys.Fs.exists(no_id_path)?
+    }
+}
+
 test "TempDir.close_quiet removes a nested tree and drops cleanup errors" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let outer = std.fs_ops.TempDir.create("fs_ops_quiet_outer")?
@@ -1261,7 +1363,7 @@ test "TempDir.keep retains the directory and returns its canonical path" {
         defer { std.sys.Fs.remove_tree(kept) ?? () }
         assert kept == want
         assert std.sys.Fs.stat(kept)?.kind is .Dir
-        let note = std.path.join(kept, "still.txt")
+        let note = std.path.join_in(std.path.host_flavor(), kept, "still.txt")
         std.sys.Fs.write_atomic(note, "here")?
         assert std.sys.Fs.read_text(note)? == "here"
         std.sys.Fs.remove_tree(kept)?

@@ -287,6 +287,7 @@ pub fn std.fs_ops.TempFile.remove(move t: std.fs_ops.TempFile) needs { std.sys.F
 pub linear struct TempDir {
     priv path: str,
     priv root: str,
+    priv id: Option<std.sys.FileId>,
 }
 
 /// Whether `s` holds an embedded NUL byte, the one byte a path may never carry.
@@ -403,7 +404,7 @@ priv fn tempdir_adopt(candidate: str, move root: str) -> TempDir
     if canon != candidate || !tempdir_under(canon, root) {
         fail std.sys.io(std.sys.IoKind.Denied, candidate)
     }
-    TempDir { path: canon, root }
+    TempDir { path: canon, root, id: st.file_id() }
 }
 
 /// Creates a fresh temporary directory named `.<prefix>.blood-tmp-<pid>-<n>` (lowercase base36
@@ -455,7 +456,8 @@ priv fn tempdir_escapes(rel: str) -> bool {
 /// The path of `rel` inside the directory: `join("a/b")` is `<path>/a/b` (or `<path>\a/b` on
 /// Windows). An empty `rel`, one holding a NUL, an absolute or drive-prefixed one, and one with a
 /// `..` component (separated by `/` or `\`) all fail `Invalid` naming `rel`, so no caller can step
-/// outside the directory it was handed.
+/// outside the directory it was handed. This check is lexical and does not follow or reject
+/// existing child symlinks on disk.
 pub fn TempDir.join(t: TempDir, rel: str) -> str fails { std.sys.IoError } {
     let flavor: std.path.PathFlavor = std.path.host_flavor()
     if rel.is_empty()
@@ -473,12 +475,15 @@ pub fn TempDir.join(t: TempDir, rel: str) -> str fails { std.sys.IoError } {
 /// keeps the file on disk (leaving unlinking to `TempFile.remove`), `TempDir.close` deletes the
 /// directory tree. Call [[std.fs_ops.TempDir.keep]] to retain the directory instead.
 ///
-/// Before `remove_tree`, the path must be absolute, not a root, inside `root`, free of NUL, named
-/// like a temporary directory (`.` and `.blood-tmp-`), still a directory under `lstat`, and its
-/// own canonical path, so a path or ancestor swapped for a link fails `Denied` instead of deleting
-/// whatever it now reaches. A directory already removed is done, not a failure.
+/// Before `remove_tree`, the path must be absolute, not a root, inside its root, free of NUL,
+/// named like a temporary directory (`.` and `.blood-tmp-`), still a directory under `lstat`,
+/// and its own canonical path, so a path or ancestor swapped for a link fails `Denied` instead
+/// of deleting whatever it now reaches. When the filesystem reported a [[std.sys.FileId]] at
+/// creation, `close` also fails `Denied` if the directory now has a different or missing
+/// `FileId`, leaving a replacement directory untouched. A directory already removed is done,
+/// not a failure.
 pub fn TempDir.close(move t: TempDir) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let TempDir { path, root } = t
+    let TempDir { path, root, id } = t
     let flavor: std.path.PathFlavor = std.path.host_flavor()
     if !std.path.is_abs_in(flavor, path)
         || std.path.is_root_in(flavor, path)
@@ -501,6 +506,9 @@ pub fn TempDir.close(move t: TempDir) needs { std.sys.Fs } fails { std.sys.IoErr
     if !(st.kind is std.sys.FileKind.Dir) {
         fail std.sys.io(std.sys.IoKind.Denied, path)
     }
+    if id is .Some(want) && st.file_id() != .Some(want) {
+        fail std.sys.io(std.sys.IoKind.Denied, path)
+    }
     let canon: str = std.sys.Fs.resolve(path)?
     if canon != path {
         fail std.sys.io(std.sys.IoKind.Denied, path)
@@ -516,6 +524,6 @@ pub fn TempDir.close_quiet(move t: TempDir) needs { std.sys.Fs } {
 /// Consumes the handle without removing anything and answers the directory's canonical path, for
 /// a caller that keeps the tree and removes it itself later.
 pub fn TempDir.keep(move t: TempDir) -> str {
-    let TempDir { path, root: _ } = t
+    let TempDir { path, root: _, id: _ } = t
     path
 }
