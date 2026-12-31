@@ -12,6 +12,10 @@ priv const ST_RAW2_LC_CORRUPT_XZ: [u8; 91] =
 priv enum SdSinkFault {
     Reject { code: u64 }
 }
+
+priv struct SdOwnedFault {
+    priv message: str
+}
 priv fn sd_payload_chunk_span(stream: [u8], want: u64) -> (u64, u64, u64) {
     let span = sd_chunk_span(stream, want)
     if span.1 == 0u64 { return (0u64, 0u64, 0u64) }
@@ -46,7 +50,7 @@ priv fn sd_tiny40_payload_end(stream: [u8], data_start: u64) -> u64 {
     let comp: u64 = ((stream[data_start + 3u64].to_u64() << 8u64) | stream[data_start + 4u64].to_u64()) + 1u64
     data_start + hdr + comp
 }
-priv fn sd_sink_ok(r: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>>, want: u64) {
+priv fn sd_sink_ok(r: Result<u64, StreamDecoder.SinkError<SdSinkFault>>, want: u64) {
     match r {
         .Ok { value: n } => assert n == want,
         .Err { error: _ } => assert false,
@@ -54,7 +58,7 @@ priv fn sd_sink_ok(r: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>>, want:
 }
 
 priv fn sd_sink_decode(
-    r: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>>, want: Error, accepted: u64,
+    r: Result<u64, StreamDecoder.SinkError<SdSinkFault>>, want: Error, accepted: u64,
 ) {
     match r {
         .Ok { value: _ } => assert false,
@@ -66,7 +70,7 @@ priv fn sd_sink_decode(
 }
 
 priv fn sd_sink_reject(
-    r: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>>, want: SdSinkFault, accepted: u64,
+    r: Result<u64, StreamDecoder.SinkError<SdSinkFault>>, want: SdSinkFault, accepted: u64,
 ) {
     match r {
         .Ok { value: _ } => assert false,
@@ -78,7 +82,7 @@ priv fn sd_sink_reject(
 }
 
 priv fn sd_finish_ok(
-    r: Result<StreamDecoder.Summary, StreamDecoder.SinkFailure<SdSinkFault>>,
+    r: Result<StreamDecoder.Summary, StreamDecoder.SinkError<SdSinkFault>>,
 ) -> StreamDecoder.Summary {
     match r {
         .Ok { value: s } => s,
@@ -90,7 +94,7 @@ priv fn sd_finish_ok(
 }
 
 priv fn sd_finish_decode(
-    r: Result<StreamDecoder.Summary, StreamDecoder.SinkFailure<SdSinkFault>>,
+    r: Result<StreamDecoder.Summary, StreamDecoder.SinkError<SdSinkFault>>,
     want: Error, accepted: u64,
 ) {
     match r {
@@ -239,15 +243,15 @@ test "feed_sink_events delivers synchronous warnings and terminal rejection sema
     let warn_at: Vec<u64> = Vec.new<u64>()
     let warn_consumed: Vec<u64> = Vec.new<u64>()
     let warn_decoded: Vec<u64> = Vec.new<u64>()
-    let r: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let r: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink_events<SdSinkFault>(
             mut dec, cat.view_of(), |event: StreamDecoder.SinkEvent| -> Result<(), SdSinkFault> {
                 match event {
-                    .Warning { id, consumed_bytes, decoded_bytes } => {
+                    .Warning { id, consumed, decoded } => {
                         warn_ids.push(id)
                         warn_at.push(got.len())
-                        warn_consumed.push(consumed_bytes)
-                        warn_decoded.push(decoded_bytes)
+                        warn_consumed.push(consumed)
+                        warn_decoded.push(decoded)
                     },
                     .Output { data } => got.push_bytes(data),
                 }
@@ -262,7 +266,7 @@ test "feed_sink_events delivers synchronous warnings and terminal rejection sema
     assert std.bytes.eq(got.view_of(), two.view_of())
     let w: UnsupportedWarnings = StreamDecoder.unsupported_warnings(dec)
     assert w.count == 2u64 && w.first_id == .Some { value: 5u8 }
-    let fsum: Result<StreamDecoder.Summary, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let fsum: Result<StreamDecoder.Summary, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.finish_sink<SdSinkFault>(move dec, |_bytes: [u8]| -> Result<(), SdSinkFault> { .Ok { value: () } })
     let sum: StreamDecoder.Summary = sd_finish_ok(fsum)
     assert sum.consumed == cat.len() && sum.unsupported_warnings.count == 2u64
@@ -271,7 +275,7 @@ test "feed_sink_events delivers synchronous warnings and terminal rejection sema
     // feed_sink ignores Warning events but keeps warning counters.
     let dec_wrap: StreamDecoder = StreamDecoder.new(warn_opts)
     let wrap_out: Vec<u8> = Vec.new<u8>()
-    let rw: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rw: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(
             mut dec_wrap, unk.view_of(), |bytes: [u8]| -> Result<(), SdSinkFault> {
                 wrap_out.push_bytes(bytes)
@@ -286,7 +290,7 @@ test "feed_sink_events delivers synchronous warnings and terminal rejection sema
     let dec_ign: StreamDecoder = StreamDecoder.new(Options { check_policy: .Ignore })
     let ign_out: Vec<u8> = Vec.new<u8>()
     let ign_warn: u64 = 0u64
-    let ri: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let ri: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink_events<SdSinkFault>(
             mut dec_ign, unk.view_of(), |event: StreamDecoder.SinkEvent| -> Result<(), SdSinkFault> {
                 match event {
@@ -304,17 +308,17 @@ test "feed_sink_events delivers synchronous warnings and terminal rejection sema
             .Ok { value: () }
         }))
 
-    // Rejecting the first warning: counter increments before dispatch, accepted 0, terminal.
+    // Rejecting the first warning: counter increments before on_event, accepted 0, terminal.
     let dec_first: StreamDecoder = StreamDecoder.new(warn_opts)
     let calls_first: u64 = 0u64
     let out_first: Vec<u8> = Vec.new<u8>()
-    let r1: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let r1: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink_events<SdSinkFault>(
             mut dec_first, cat.view_of(), |event: StreamDecoder.SinkEvent| -> Result<(), SdSinkFault> {
                 calls_first += 1u64
                 match event {
-                    .Warning { id, consumed_bytes, decoded_bytes } => {
-                        assert id == 5u8 && consumed_bytes == 12u64 && decoded_bytes == 0u64
+                    .Warning { id, consumed, decoded } => {
+                        assert id == 5u8 && consumed == 12u64 && decoded == 0u64
                         .Err { error: SdSinkFault.Reject { code: 21u64 } }
                     },
                     .Output { data } => {
@@ -328,7 +332,7 @@ test "feed_sink_events delivers synchronous warnings and terminal rejection sema
     let wf: UnsupportedWarnings = StreamDecoder.unsupported_warnings(dec_first)
     assert wf.count == 1u64 && wf.first_id == .Some { value: 5u8 }
     let next_calls: u64 = 0u64
-    let r1n2: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let r1n2: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink_events<SdSinkFault>(
             mut dec_first, cat.view_of(), |event: StreamDecoder.SinkEvent| -> Result<(), SdSinkFault> {
                 next_calls += 1u64
@@ -339,7 +343,7 @@ test "feed_sink_events delivers synchronous warnings and terminal rejection sema
     sd_sink_decode(r1n2, Error.Corrupt, 0u64)
     assert next_calls == 0u64 && StreamDecoder.unsupported_warnings(dec_first).count == 1u64
     let fin_calls: u64 = 0u64
-    let rf1: Result<StreamDecoder.Summary, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rf1: Result<StreamDecoder.Summary, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.finish_sink<SdSinkFault>(move dec_first, |_bytes: [u8]| -> Result<(), SdSinkFault> {
             fin_calls += 1u64
             .Ok { value: () }
@@ -351,15 +355,15 @@ test "feed_sink_events delivers synchronous warnings and terminal rejection sema
     let dec_second: StreamDecoder = StreamDecoder.new(warn_opts)
     let seen_second: u64 = 0u64
     let out_second: Vec<u8> = Vec.new<u8>()
-    let r2: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let r2: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink_events<SdSinkFault>(
             mut dec_second, cat.view_of(), |event: StreamDecoder.SinkEvent| -> Result<(), SdSinkFault> {
                 match event {
-                    .Warning { id, consumed_bytes: _, decoded_bytes } => {
+                    .Warning { id, consumed: _, decoded } => {
                         assert id == 5u8
                         seen_second += 1u64
                         if seen_second == 2u64 {
-                            assert decoded_bytes == 600u64
+                            assert decoded == 600u64
                             .Err { error: SdSinkFault.Reject { code: 22u64 } }
                         } else {
                             .Ok { value: () }
@@ -375,7 +379,7 @@ test "feed_sink_events delivers synchronous warnings and terminal rejection sema
     assert seen_second == 2u64 && std.bytes.eq(out_second.view_of(), one.view_of())
     let ws: UnsupportedWarnings = StreamDecoder.unsupported_warnings(dec_second)
     assert ws.count == 2u64 && ws.first_id == .Some { value: 5u8 }
-    let r2n: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let r2n: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_second, unk.view_of(), |_bytes: [u8]| -> Result<(), SdSinkFault> {
             .Ok { value: () }
         })
@@ -386,10 +390,10 @@ test "feed_sink_events delivers synchronous warnings and terminal rejection sema
     let header: Vec<u8> = Vec.with_capacity_u8(12u64)
     header.push_bytes(unk.view_of()[0u64..12u64])
     let fin_warn_seen: u64 = 0u64
-    let rp: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rp: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink_events<SdSinkFault>(mut dec_fin, header.view_of(), |event: StreamDecoder.SinkEvent| -> Result<(), SdSinkFault> {
             match event {
-                .Warning { id, consumed_bytes: _, decoded_bytes: _ } => {
+                .Warning { id, consumed: _, decoded: _ } => {
                     assert id == 5u8
                     fin_warn_seen += 1u64
                 },
@@ -400,7 +404,7 @@ test "feed_sink_events delivers synchronous warnings and terminal rejection sema
     sd_sink_ok(rp, 0u64)
     assert fin_warn_seen == 1u64 && StreamDecoder.unsupported_warnings(dec_fin).count == 1u64
     let fin_only_calls: u64 = 0u64
-    let rfin: Result<StreamDecoder.Summary, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rfin: Result<StreamDecoder.Summary, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.finish_sink<SdSinkFault>(move dec_fin, |_bytes: [u8]| -> Result<(), SdSinkFault> {
             fin_only_calls += 1u64
             .Ok { value: () }
@@ -414,14 +418,14 @@ test "direct sink decodes unfiltered, single_stream, filtered, and stored stream
     let want_sha: Vec<u8> = sd_repeat(1000u64)
     let dec_sha: StreamDecoder = StreamDecoder.new(opts)
     let got_sha: Vec<u8> = Vec.new<u8>()
-    let rsha: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rsha: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_sha, ST_SHA_XZ, |bytes: [u8]| -> Result<(), SdSinkFault> {
             got_sha.push_bytes(bytes)
             .Ok { value: () }
         })
     sd_sink_ok(rsha, 1000u64)
     assert std.bytes.eq(got_sha.view_of(), want_sha.view_of())
-    let fsum_sha: Result<StreamDecoder.Summary, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let fsum_sha: Result<StreamDecoder.Summary, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.finish_sink<SdSinkFault>(move dec_sha, |bytes: [u8]| -> Result<(), SdSinkFault> {
             got_sha.push_bytes(bytes)
             .Ok { value: () }
@@ -433,7 +437,7 @@ test "direct sink decodes unfiltered, single_stream, filtered, and stored stream
     single_opts.single_stream = true
     let dec_done: StreamDecoder = StreamDecoder.new(single_opts)
     let got_done: Vec<u8> = Vec.new<u8>()
-    let rdone: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rdone: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_done, ST_SHA_XZ, |bytes: [u8]| -> Result<(), SdSinkFault> {
             got_done.push_bytes(bytes)
             .Ok { value: () }
@@ -441,14 +445,14 @@ test "direct sink decodes unfiltered, single_stream, filtered, and stored stream
     sd_sink_ok(rdone, 1000u64)
     assert StreamDecoder.is_finished(dec_done) && std.bytes.eq(got_done.view_of(), want_sha.view_of())
     let idle_calls: u64 = 0u64
-    let rdone2: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rdone2: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_done, ST_NONE_XZ, |_bytes: [u8]| -> Result<(), SdSinkFault> {
             idle_calls += 1u64
             .Ok { value: () }
         })
     sd_sink_ok(rdone2, 0u64)
     assert idle_calls == 0u64
-    let fsum_done: Result<StreamDecoder.Summary, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let fsum_done: Result<StreamDecoder.Summary, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.finish_sink<SdSinkFault>(move dec_done, |_bytes: [u8]| -> Result<(), SdSinkFault> {
             idle_calls += 1u64
             .Ok { value: () }
@@ -461,7 +465,7 @@ test "direct sink decodes unfiltered, single_stream, filtered, and stored stream
     let at: u64 = 0u64
     while at < ST_X86_XZ.len {
         let end: u64 = std.num.min<u64>(ST_X86_XZ.len, at + 7u64)
-        let rp: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+        let rp: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
             StreamDecoder.feed_sink<SdSinkFault>(mut dec_chain, ST_X86_XZ[at..end], |bytes: [u8]| -> Result<(), SdSinkFault> {
                 got_chain.push_bytes(bytes)
                 .Ok { value: () }
@@ -472,7 +476,7 @@ test "direct sink decodes unfiltered, single_stream, filtered, and stored stream
         }
         at = end
     }
-    let fsum_chain: Result<StreamDecoder.Summary, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let fsum_chain: Result<StreamDecoder.Summary, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.finish_sink<SdSinkFault>(move dec_chain, |bytes: [u8]| -> Result<(), SdSinkFault> {
             got_chain.push_bytes(bytes)
             .Ok { value: () }
@@ -483,7 +487,7 @@ test "direct sink decodes unfiltered, single_stream, filtered, and stored stream
 
     let dec_stored: StreamDecoder = StreamDecoder.new(opts)
     let got_stored: Vec<u8> = Vec.new<u8>()
-    let rstored: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rstored: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_stored, ST_STORED_XZ, |bytes: [u8]| -> Result<(), SdSinkFault> {
             got_stored.push_bytes(bytes)
             .Ok { value: () }
@@ -502,7 +506,7 @@ test "direct sink rejects after acceptance, propagates checks and limits, and st
     let dec_rej: StreamDecoder = StreamDecoder.new(opts)
     let got_rej: Vec<u8> = Vec.new<u8>()
     let calls: u64 = 0u64
-    let rrej: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rrej: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_rej, ST_MULTI_XZ, |bytes: [u8]| -> Result<(), SdSinkFault> {
             calls += 1u64
             if calls == 2u64 {
@@ -524,13 +528,13 @@ test "direct sink rejects after acceptance, propagates checks and limits, and st
         },
     }
     let calls_after: u64 = calls
-    let after_push: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let after_push: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_rej, ST_NONE_XZ, |_bytes: [u8]| -> Result<(), SdSinkFault> {
             calls += 1u64
             .Ok { value: () }
         })
     sd_sink_decode(after_push, Error.Corrupt, 0u64)
-    let after_fin: Result<StreamDecoder.Summary, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let after_fin: Result<StreamDecoder.Summary, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.finish_sink<SdSinkFault>(move dec_rej, |_bytes: [u8]| -> Result<(), SdSinkFault> {
             calls += 1u64
             .Ok { value: () }
@@ -543,14 +547,14 @@ test "direct sink rejects after acceptance, propagates checks and limits, and st
     sd_corrupt_check(mut bad)
     let dec_bad: StreamDecoder = StreamDecoder.new(opts)
     let got_bad: Vec<u8> = Vec.new<u8>()
-    let rbad: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rbad: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_bad, bad.view_of(), |bytes: [u8]| -> Result<(), SdSinkFault> {
             got_bad.push_bytes(bytes)
             .Ok { value: () }
         })
     sd_sink_decode(rbad, Error.ChecksumMismatch, 1000u64)
     assert got_bad.len() == 1000u64 && std.bytes.eq(got_bad.view_of(), want_sha.view_of())
-    let bad_after: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let bad_after: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_bad, ST_NONE_XZ, |_bytes: [u8]| -> Result<(), SdSinkFault> {
             .Ok { value: () }
         })
@@ -559,7 +563,7 @@ test "direct sink rejects after acceptance, propagates checks and limits, and st
     let lim_opts: Options = sd_opts(500u64, DEFAULT_MAX_DICT, 1u64)
     let dec_lim: StreamDecoder = StreamDecoder.new(lim_opts)
     let got_lim: Vec<u8> = Vec.new<u8>()
-    let rlim: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rlim: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_lim, ST_SHA_XZ, |bytes: [u8]| -> Result<(), SdSinkFault> {
             got_lim.push_bytes(bytes)
             .Ok { value: () }
@@ -579,7 +583,7 @@ test "direct sink rejects after acceptance, propagates checks and limits, and st
     let prefix_opts: Options = sd_opts(66_000u64, DEFAULT_MAX_DICT, 1u64)
     let dec_prefix: StreamDecoder = StreamDecoder.new(prefix_opts)
     let got_prefix: Vec<u8> = Vec.new<u8>()
-    let rprefix: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rprefix: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_prefix, stored_stream.view_of(), |bytes: [u8]| -> Result<(), SdSinkFault> {
             got_prefix.push_bytes(bytes)
             .Ok { value: () }
@@ -638,7 +642,7 @@ test "filtered truncation parity and rejection precedence" {
 
     let dec_a: StreamDecoder = StreamDecoder.new(opts)
     let got_a: Vec<u8> = Vec.new<u8>()
-    let pa: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let pa: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_a, part.view_of(), |bytes: [u8]| -> Result<(), SdSinkFault> {
             got_a.push_bytes(bytes)
             .Ok { value: () }
@@ -648,7 +652,7 @@ test "filtered truncation parity and rejection precedence" {
         .Err { error: _ } => { assert false; 0u64 },
     }
     assert push_a == got_a.len() && push_a == push_vec_len
-    let fa: Result<StreamDecoder.Summary, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let fa: Result<StreamDecoder.Summary, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.finish_sink<SdSinkFault>(move dec_a, |bytes: [u8]| -> Result<(), SdSinkFault> {
             got_a.push_bytes(bytes)
             .Ok { value: () }
@@ -668,7 +672,7 @@ test "filtered truncation parity and rejection precedence" {
 
     let dec_r: StreamDecoder = StreamDecoder.new(opts)
     let got_r: Vec<u8> = Vec.new<u8>()
-    let pr: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let pr: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_r, part.view_of(), |bytes: [u8]| -> Result<(), SdSinkFault> {
             got_r.push_bytes(bytes)
             .Ok { value: () }
@@ -679,7 +683,7 @@ test "filtered truncation parity and rejection precedence" {
     }
     assert push_r == push_vec_len && got_r.len() == push_r
     let calls_r: u64 = 0u64
-    let fr: Result<StreamDecoder.Summary, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let fr: Result<StreamDecoder.Summary, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.finish_sink<SdSinkFault>(move dec_r, |_bytes: [u8]| -> Result<(), SdSinkFault> {
             calls_r += 1u64
             .Err { error: SdSinkFault.Reject { code: 7u64 } }
@@ -755,7 +759,7 @@ test "filtered corruption releases tails only for corruption errors" {
     assert out_lim.len() == 4996u64 && std.bytes.eq(out_lim.view_of(), data.view_of()[0u64..4996u64])
     let dec_lim_s: StreamDecoder = StreamDecoder.new(lim_opts)
     let got_lim: Vec<u8> = Vec.new<u8>()
-    let rls: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rls: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_lim_s, limited_stream.view_of(), |bytes: [u8]| -> Result<(), SdSinkFault> {
             got_lim.push_bytes(bytes)
             .Ok { value: () }
@@ -767,7 +771,7 @@ test "filtered corruption releases tails only for corruption errors" {
     let dec_r: StreamDecoder = StreamDecoder.new(opts)
     let got_r: Vec<u8> = Vec.new<u8>()
     let calls: u64 = 0u64
-    let rr: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rr: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_r, bad_chain.view_of(), |bytes: [u8]| -> Result<(), SdSinkFault> {
             calls += 1u64
             if calls == 2u64 {
@@ -789,7 +793,7 @@ test "filtered corruption releases tails only for corruption errors" {
         },
     }
     let calls_after: u64 = calls
-    let rnext: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rnext: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec_r, ST_NONE_XZ, |_bytes: [u8]| -> Result<(), SdSinkFault> {
             calls += 1u64
             .Ok { value: () }
@@ -855,7 +859,7 @@ test "trailing header classification matches partial and sink timing" {
     let dec: StreamDecoder = StreamDecoder.new(opts)
     let got: Vec<u8> = Vec.new<u8>()
     let calls: u64 = 0u64
-    let rp: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rp: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec, short_junk.view_of(), |bytes: [u8]| -> Result<(), SdSinkFault> {
             got.push_bytes(bytes)
             calls += 1u64
@@ -876,7 +880,7 @@ test "trailing header classification matches partial and sink timing" {
     let dec2: StreamDecoder = StreamDecoder.new(opts)
     let got2: Vec<u8> = Vec.new<u8>()
     let calls2: u64 = 0u64
-    let rp2: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let rp2: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut dec2, long_junk.view_of(), |bytes: [u8]| -> Result<(), SdSinkFault> {
             got2.push_bytes(bytes)
             calls2 += 1u64
@@ -1116,7 +1120,7 @@ test "deferred corrupt fallback sink rejections and EOF" {
 
     let d3: StreamDecoder = StreamDecoder.new(opts)
     let calls3: u64 = 0u64
-    let _: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> = StreamDecoder.feed_sink<SdSinkFault>(
+    let _: Result<u64, StreamDecoder.SinkError<SdSinkFault>> = StreamDecoder.feed_sink<SdSinkFault>(
         mut d3, stream.view_of()[0u64..payload_end], |_bytes: [u8]| -> Result<(), SdSinkFault> {
             calls3 += 1u64
             .Ok { value: () }
@@ -1137,7 +1141,7 @@ test "deferred corrupt fallback sink rejections and EOF" {
 
     let d4: StreamDecoder = StreamDecoder.new(opts)
     let got4: Vec<u8> = Vec.new<u8>()
-    let _: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> = StreamDecoder.feed_sink<SdSinkFault>(
+    let _: Result<u64, StreamDecoder.SinkError<SdSinkFault>> = StreamDecoder.feed_sink<SdSinkFault>(
         mut d4, stream.view_of()[0u64..payload_end], |_bytes: [u8]| -> Result<(), SdSinkFault> {
             .Ok { value: () }
         })
@@ -1178,7 +1182,7 @@ test "stored LZMA2 sink rejection advances consumed input once and counts no rej
     let dec2: StreamDecoder = StreamDecoder.new(opts)
     let got: Vec<u8> = Vec.new<u8>()
     let calls2: u64 = 0u64
-    let r1: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> = StreamDecoder.feed_sink<SdSinkFault>(
+    let r1: Result<u64, StreamDecoder.SinkError<SdSinkFault>> = StreamDecoder.feed_sink<SdSinkFault>(
         mut dec2, ST_STORED_XZ[0u64..85u64], |bytes: [u8]| -> Result<(), SdSinkFault> {
             calls2 += 1u64
             got.push_bytes(bytes)
@@ -1416,7 +1420,7 @@ test "filtered stored chunk csz overrun releases tails with rejection precedence
     let ds: StreamDecoder = StreamDecoder.new(opts)
     let calls: u64 = 0u64
     let got: Vec<u8> = Vec.new<u8>()
-    let fr: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+    let fr: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
         StreamDecoder.feed_sink<SdSinkFault>(mut ds, stream.view_of(), |bytes: [u8]| -> Result<(), SdSinkFault> {
             calls += 1u64
             if calls == 2u64 {
@@ -1684,7 +1688,7 @@ test "partial and sink tiny chunks stay demand-grown in 8 MiB declared blocks" {
             assert dec_p.lz.work.cap() <= 8192u64 && out_p.cap() <= 8192u64
             let dec_s: StreamDecoder = StreamDecoder.new(opts)
             let got_s: Vec<u8> = Vec.new<u8>()
-            let r_s: Result<u64, StreamDecoder.SinkFailure<SdSinkFault>> =
+            let r_s: Result<u64, StreamDecoder.SinkError<SdSinkFault>> =
                 StreamDecoder.feed_sink<SdSinkFault>(
                     mut dec_s, stream.view_of()[0u64..chunk_end],
                     |bytes: [u8]| -> Result<(), SdSinkFault> {
@@ -1701,4 +1705,65 @@ test "partial and sink tiny chunks stay demand-grown in 8 MiB declared blocks" {
         }
         c += 1u64
     }
+}
+
+test "sink error preserves owned non-Copy error values and supports Eq and Show" {
+    let opts: Options = Options {}
+    let dec: StreamDecoder = StreamDecoder.new(opts)
+    let r: Result<u64, StreamDecoder.SinkError<SdOwnedFault>> =
+        StreamDecoder.feed_sink<SdOwnedFault>(
+            mut dec, ST_NONE_XZ, |_bytes: [u8]| -> Result<(), SdOwnedFault> {
+                .Err { error: SdOwnedFault { message: "owned-reject" } }
+            })
+    match r {
+        .Ok { value: _ } => assert false,
+        .Err { error: failure } => match failure {
+            .Sink { error: e, accepted } => {
+                assert accepted == 0u64 && e.message == "owned-reject"
+            },
+            .Decode { error: _, accepted: _ } => assert false,
+        },
+    }
+
+    let at: u64 = 12u64
+    let hs: u64 = (ST_SHA_XZ[at].to_u64() + 1u64) * 4u64
+    let crc_at: u64 = at + hs - 4u64
+    let cursor: u64 = at + 2u64
+    let csz: u64 = read_vli(ST_SHA_XZ, mut cursor, crc_at)?
+    let part: Vec<u8> = Vec.new<u8>()
+    part.push_bytes(ST_SHA_XZ[0u64..at + hs + csz / 2u64])
+    let dec2: StreamDecoder = StreamDecoder.new(opts)
+    let r0: Result<u64, StreamDecoder.SinkError<SdOwnedFault>> =
+        StreamDecoder.feed_sink<SdOwnedFault>(
+            mut dec2, part.view_of(), |_bytes: [u8]| -> Result<(), SdOwnedFault> {
+                .Ok { value: () }
+            })
+    match r0 {
+        .Ok { value: n } => assert n == 0u64,
+        .Err { error: _ } => assert false,
+    }
+    let r2: Result<StreamDecoder.Summary, StreamDecoder.SinkError<SdOwnedFault>> =
+        StreamDecoder.finish_sink<SdOwnedFault>(
+            move dec2, |_bytes: [u8]| -> Result<(), SdOwnedFault> {
+                .Err { error: SdOwnedFault { message: "finish-reject" } }
+            })
+    match r2 {
+        .Ok { value: _ } => assert false,
+        .Err { error: failure } => match failure {
+            .Sink { error: e, accepted } => {
+                assert accepted == 0u64 && e.message == "finish-reject"
+            },
+            .Decode { error: _, accepted: _ } => assert false,
+        },
+    }
+
+    let e1: StreamDecoder.SinkError<u32> = StreamDecoder.SinkError<u32>.Decode {
+        error: Error.Corrupt, accepted: 2u64,
+    }
+    let e2: StreamDecoder.SinkError<u32> = StreamDecoder.SinkError<u32>.Decode {
+        error: Error.Corrupt, accepted: 2u64,
+    }
+    assert e1 == e2
+    let shown: str = "${e1}"
+    assert shown.len() > 0u64
 }

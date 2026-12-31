@@ -306,7 +306,7 @@ test "decode option, result, and summary structs stay within the Copy size budge
     assert std.mem.size_of<Lzma2Options>() <= 64u64
     assert std.mem.size_of<UnsupportedWarnings>() <= 64u64
     assert std.mem.size_of<StreamDecoder.Summary>() <= 64u64
-    assert std.mem.size_of<StreamDecoder.SinkFailure<Error>>() <= 64u64
+    assert std.mem.size_of<StreamDecoder.SinkError<Error>>() <= 64u64
     assert std.mem.size_of<StreamDecoder.SinkEvent>() <= 64u64
 }
 
