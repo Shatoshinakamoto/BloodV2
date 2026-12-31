@@ -8,14 +8,13 @@ priv const TLS_LIMBO_REV: str = "5a527272010712a5f27ba70eaacb3cc3e72f30cd"
 priv const TLS_LIMBO_SHA256: str = "5251fb2c621b3d3e46fb2ed618ee4a93097751479eb2d234306d487d99fac540"
 priv const TLS_LIMBO_MAX_BYTES: u64 = 128u64 * 1024u64 * 1024u64
 priv const TLS_LIMBO_MAIN_MAX_BYTES: u64 = 4u64 * 1024u64 * 1024u64
-priv const TLS_LIMBO_TMP_TRIES: u64 = 64u64
 priv const TLS_LIMBO_STAGE_MEMBERS: [str; 4] = ["std", "pkg/verify", "pkg/tls", "tools/tls-limbo"]
 
 @derive(cli.Command)
 @cli.Command(
     name: "blood-dev tls-limbo",
     about: "Fetch or reuse pinned C2SP/x509-limbo limbo.json, build tools/tls-limbo if needed, and run it",
-    after_help: "Pass flags for tls-limbo after -- (for example: -- --filter webpki::).\nExit codes: 0 ok, 1 runtime/drift/digest/download/build failure (or runner exit code), 2 usage error, 128+sig on signal."
+    after_help: "Pass flags for tls-limbo after -- (for example: -- --filter webpki::).\nWhen building (without --bin), TMPDIR must not overlap --root.\nExit codes: 0 ok, 1 runtime/drift/digest/download/build failure (or runner exit code), 2 usage error, 128+sig on signal."
 )
 priv struct TlsLimboRawCli {
     @cli.Command(long: "root", value_name: "DIR", help: "Repository root containing tools/tls-limbo/main.blood (default: discovered from cwd)")
@@ -160,24 +159,6 @@ priv fn tls_limbo_resolve_cache_dir(explicit: Option<str>, work: str) -> str
     bench_join(base, "tls-limbo")
 }
 
-priv fn tls_limbo_read_bounded_os(path: std.path.OsPath, shown: str) -> std.bytes.Bytes
-    needs { std.sys.Fs } fails { BenchDie } {
-    let fd: std.os.Fd = try { std.sys.Fs.open_os(path, .ReadNonBlock)? } catch {
-        std.sys.IoError { kind, .. } => {
-            if kind is .NotFound | .NotDir | .IsDir { fail bench_die_code(1u8, "file not found: $shown") }
-            fail bench_die_code(1u8, "cannot open $shown ($kind)")
-        },
-    }
-    defer std.sys.Fs.close_quiet(move fd)
-    try { std.sys.Fs.read_regular_bounded_fd(fd, TLS_LIMBO_MAX_BYTES)? } catch {
-        std.sys.IoError { kind, .. } => match kind {
-            .IsDir => fail bench_die_code(1u8, "file not found: $shown"),
-            .Invalid => fail bench_die_code(1u8, "$shown is not a regular file or exceeds ${TLS_LIMBO_MAX_BYTES} bytes"),
-            _ => fail bench_die_code(1u8, "cannot read $shown ($kind)"),
-        },
-    }
-}
-
 priv fn tls_limbo_verify_sha256(data: [u8], want: str, shown: str) fails { BenchDie } {
     let got: str = cli_sha256_hex(data)
     if got != want {
@@ -187,28 +168,6 @@ priv fn tls_limbo_verify_sha256(data: [u8], want: str, shown: str) fails { Bench
 
 priv fn tls_limbo_write_private(path: str, data: [u8]) needs { std.sys.Fs } fails { BenchDie } {
     try { ui_write_stage_file(path, data)? } catch { err => fail release_smoke_tool_die(err, 1u8) }
-}
-
-priv fn tls_limbo_create_temp_file(cache_dir: str) -> str needs { std.sys.Fs } fails { BenchDie } {
-    let (pid, nonce) = std.sys.Fs.temp_seed("tls-limbo")
-    for attempt in 0u64..TLS_LIMBO_TMP_TRIES {
-        let name: str = if attempt == 0u64 {
-            "limbo.tmp.${pid}.${nonce}"
-        } else {
-            "limbo.tmp.${pid}.${nonce}.${attempt}"
-        }
-        let cand: str = bench_join(cache_dir, name)
-        match try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(cand), .CreateNew, 0o600u32) {
-            .Ok(fd) => {
-                std.sys.Fs.close_quiet(move fd)
-                return cand
-            },
-            .Err(std.sys.IoError { kind: .Exists, .. }) => continue,
-            .Err(std.sys.IoError { kind, .. }) =>
-                fail bench_die_code(1u8, "cannot create temp download file in ${bdev_escape_path(cache_dir)} ($kind)"),
-        }
-    }
-    fail bench_die_code(1u8, "cannot allocate unique temp download file in ${bdev_escape_path(cache_dir)}")
 }
 
 priv fn tls_limbo_run_checked(
@@ -254,7 +213,7 @@ priv fn tls_limbo_stage_corpus(
     if limbo_arg is .Some(limbo_path) {
         // display_safe() emits \xHH for invalid UTF-8; bdev_escape_diag keeps '\' verbatim.
         let shown: str = limbo_path.display_safe()
-        let data: std.bytes.Bytes = tls_limbo_read_bounded_os(limbo_path, shown)?
+        let data: std.bytes.Bytes = bdev_read_regular_bounded_os(limbo_path, shown, "limbo file", TLS_LIMBO_MAX_BYTES, 1u8)?
         iu_check_signals(watch)?
         tls_limbo_verify_sha256(data.view_of(), pin.sha256, shown)?
         tls_limbo_write_private(staged_limbo, data.view_of())?
@@ -270,9 +229,18 @@ priv fn tls_limbo_stage_corpus(
     iu_check_signals(watch)?
 
     let curl_bin: str = tls_bogo_resolve_cmd("curl", "curl", dirs.call_dir, .CommandOrPath, 1u8)?
-    let tmp_dl: str = tls_limbo_create_temp_file(cache_dir)?
-    let tmp_dl_clean: str = tmp_dl.clone()
-    defer { std.sys.Fs.remove(tmp_dl_clean) ?? () }
+    let staged_tmp: std.sys.AtomicFile = try { std.sys.AtomicFile.create(cache_file, 0o600u32)? } catch {
+        std.sys.IoError { kind, .. } =>
+            fail bench_die_code(1u8, "cannot create temp download file in ${bdev_escape_path(cache_dir)} ($kind)"),
+    }
+    let (tmp_os, tmp_fd) = std.sys.AtomicFile.into_parts(move staged_tmp)
+    std.sys.Fs.close_quiet(move tmp_fd)
+    let tmp_os_clean: std.path.OsPath = tmp_os.clone()
+    defer { std.sys.Fs.remove_os(tmp_os_clean) ?? () }
+    let tmp_dl: str = try { tmp_os.to_str()? } catch {
+        std.Malformed { .. } =>
+            fail bench_die_code(1u8, "temp download path is not valid UTF-8: ${tmp_os.display_safe()}"),
+    }
 
     let url: str = "https://raw.githubusercontent.com/C2SP/x509-limbo/${pin.rev}/limbo.json"
     let curl_args: Vec<str> = bsqlite_trust_curl_args(tmp_dl, url)
@@ -297,49 +265,16 @@ priv fn tls_limbo_stage_corpus(
     }
 }
 
-priv fn tls_limbo_reject_overlap(work: str, repo_root: str) needs { std.sys.Fs } fails { BenchDie } {
-    let flavor: std.path.PathFlavor = std.path.host_flavor()
-    if bootstrap_path_same_or_under(repo_root, work, flavor)
-        || bootstrap_path_same_or_under(work, repo_root, flavor)
-    {
-        fail bench_die_code(1u8, "refusing staging directory overlapping repository root")
-    }
-    let work_st: std.sys.Stat = match bootstrap_require_kind(work, .Dir, "staging directory") {
-        .Ok(st) => st,
-        .Err(message) => fail bench_die_code(1u8, message),
-    }
-    let root_st: std.sys.Stat = match bootstrap_require_kind(repo_root, .Dir, "repository root") {
-        .Ok(st) => st,
-        .Err(message) => fail bench_die_code(1u8, message),
-    }
-    let work_id: std.sys.FileId = match bootstrap_require_file_id(work_st, work) {
-        .Ok(id) => id,
-        .Err(message) => fail bench_die_code(1u8, message),
-    }
-    let root_id: std.sys.FileId = match bootstrap_require_file_id(root_st, repo_root) {
-        .Ok(id) => id,
-        .Err(message) => fail bench_die_code(1u8, message),
-    }
-    let work_anc: Vec<std.sys.FileId> = match bootstrap_ancestor_ids(work, flavor) {
-        .Ok(ids) => ids,
-        .Err(message) => fail bench_die_code(1u8, message),
-    }
-    let root_anc: Vec<std.sys.FileId> = match bootstrap_ancestor_ids(repo_root, flavor) {
-        .Ok(ids) => ids,
-        .Err(message) => fail bench_die_code(1u8, message),
-    }
-    if work_anc.contains(root_id) || root_anc.contains(work_id) {
-        fail bench_die_code(1u8, "refusing staging directory overlapping repository root")
-    }
-}
-
 priv fn tls_limbo_stage_and_build(
     dirs: TlsLimboDirs,
     blood_spec: str,
     watch: Option<std.sys.SignalWatcher>,
 ) -> str needs { IuRunner } fails { BenchDie } {
-    tls_limbo_reject_overlap(dirs.work, dirs.repo_root)?
+    try { test_bench_check_no_overlap(dirs.repo_root, dirs.work, "staging directory", false)? } catch {
+        BenchDie { msg, .. } => fail bench_die_code(1u8, msg),
+    }
     let blood_bin: str = tls_bogo_resolve_cmd(blood_spec, "--blood", dirs.call_dir, .CommandOrPath, 1u8)?
+    let quoted: Vec<str> = []
     for rel in TLS_LIMBO_STAGE_MEMBERS {
         iu_check_signals(watch)?
         let src: str = bench_join(dirs.repo_root, rel)
@@ -348,10 +283,11 @@ priv fn tls_limbo_stage_and_build(
             std.sys.IoError { kind, path } =>
                 fail bench_die_code(1u8, "failed to stage ${bdev_escape_path(path)} ($kind)"),
         }
+        quoted.push("\"$rel\"")
     }
     iu_check_signals(watch)?
-    let ws_body: [u8] = b"Workspace { members: [\"std\", \"pkg/verify\", \"pkg/tls\", \"tools/tls-limbo\"] }\n"
-    tls_limbo_write_private(bench_join(dirs.work, "workspace.blood"), ws_body)?
+    let ws_body: str = "Workspace { members: [${std.text.join(quoted, ", ")}] }\n"
+    tls_limbo_write_private(bench_join(dirs.work, "workspace.blood"), std.bytes.of_str(ws_body))?
 
     let obj_cache: str = tls_limbo_opt_env("BLOOD_OBJ_CACHE")? ?? "0"
     let build_env: Vec<str> = env_with_overrides([], ["BLOOD_STD_STORE", "BLOOD_OBJ_CACHE"], ["0", obj_cache])
@@ -403,6 +339,7 @@ priv fn tls_limbo_run_with_pin(
     argv.push(skips)
     argv.push("--xfail")
     argv.push(xfail)
+    // tools/tls-limbo independently verifies --limbo if overridden after --.
     for arg in cfg.extra { argv.push(arg.clone()) }
 
     match iu_run_watched_timed(argv.view_of(), dirs.call_dir, bdev_inherited_env(), .Inherit, .Inherit, watch, .Abort, .None)? {

@@ -120,33 +120,78 @@ test "tls-limbo CLI parsing, help, rejections, forwarding, and cache-dir default
     }
 }
 
-test "tls-limbo pin matches real repo and rejects drifted REV or SHA256" {
+test "tls-limbo rejects drifted REV or SHA256 offline" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Signals.Live } {
-        let env_root: Option<str> = std.sys.Env.var_non_empty("BDEV_REPO_ROOT")
+        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bdev-tl-pin")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base: str = std.r#test.TempDir.path(td)
+        let tmp_dir: str = bench_join(base, "tmp")
+        std.sys.Fs.make_dir_all(tmp_dir)?
+        let good_repo: str = bench_join(base, "good-repo")
+        let bad_rev: str = bench_join(base, "bad-rev")
+        let bad_sha: str = bench_join(base, "bad-sha")
+        let good: str = bench_join(base, "limbo.json")
+        std.sys.write_text(good, TLS_LIMBO_TEST_PAYLOAD)?
+        let sha: str = cli_sha256_hex(std.bytes.of_str(TLS_LIMBO_TEST_PAYLOAD))
+        tls_limbo_test_make_repo(good_repo, TLS_LIMBO_TEST_REV, sha)?
+        tls_limbo_test_make_repo(bad_rev, "deadbeef", sha)?
+        tls_limbo_test_make_repo(bad_sha, TLS_LIMBO_TEST_REV, "deadbeef")?
+
+        let .Err(d1) = try tls_limbo_check_pin(bad_rev, TLS_LIMBO_TEST_REV, sha) else { assert false; return }
+        assert d1.code == 1u8 && d1.msg.contains("LIMBO_REV drifted")
+        let .Err(d2) = try tls_limbo_check_pin(bad_sha, TLS_LIMBO_TEST_REV, sha) else { assert false; return }
+        assert d2.code == 1u8 && d2.msg.contains("LIMBO_SHA256 drifted")
+
+        let env_offline = std.sys.EnvMap.from_in(.Exact, [("PATH", ""), ("TMPDIR", tmp_dir.clone())])?
+        provide { std.sys.Env = std.sys.Env.Fixed(move env_offline), std.sys.Stdio.Capture } {
+            if std.os.target() is .Windows | .Wasm {
+                let .Err(e1) = tls_limbo_test_run_words(["--root", bad_rev, "--limbo", good.clone()], TLS_LIMBO_TEST_REV, sha)
+                    else { assert false; return }
+                assert e1.code == 1u8 && e1.msg.contains("LIMBO_REV drifted")
+                let .Err(e2) = tls_limbo_test_run_words(["--root", bad_sha, "--limbo", good], TLS_LIMBO_TEST_REV, sha)
+                    else { assert false; return }
+                assert e2.code == 1u8 && e2.msg.contains("LIMBO_SHA256 drifted")
+            } else {
+                let runner: str = bench_join(base, "runner")
+                bsqlite_write_exec(runner, "#!/bin/sh\nexit 0\n")?
+                assert tls_limbo_test_run_words([
+                    "--root", good_repo, "--limbo", good.clone(), "--bin", runner.clone(),
+                ], TLS_LIMBO_TEST_REV, sha) == .Ok(0u8)
+                let .Err(e1) = tls_limbo_test_run_words([
+                    "--root", bad_rev, "--limbo", good.clone(), "--bin", runner.clone(),
+                ], TLS_LIMBO_TEST_REV, sha) else { assert false; return }
+                assert e1.code == 1u8 && e1.msg.contains("LIMBO_REV drifted")
+                let .Err(e2) = tls_limbo_test_run_words([
+                    "--root", bad_sha, "--limbo", good, "--bin", runner,
+                ], TLS_LIMBO_TEST_REV, sha) else { assert false; return }
+                assert e2.code == 1u8 && e2.msg.contains("LIMBO_SHA256 drifted")
+            }
+        }
+        assert std.sys.Fs.list(tmp_dir)?.is_empty()
+    }
+}
+
+test "tls-limbo pin matches real repo" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let env_root: Option<str> = match std.sys.Env.var("BDEV_REPO_ROOT") {
+            .Some(root) => {
+                std.test.assert_msg(!root.is_empty(), "BDEV_REPO_ROOT is set but empty")
+                .Some(root)
+            },
+            .None => .None,
+        }
         let cwd: str = std.sys.Fs.resolve(".")?
         let real_root: Option<str> = match env_root {
             .Some(r) => .Some(r),
             .None => (try bench_discover_repo(cwd, .None, "tools/tls-limbo/main.blood", .Exists)).ok(),
         }
-        if real_root is .Some(root) {
-            tls_limbo_check_pin(root, TLS_LIMBO_REV, TLS_LIMBO_SHA256)?
+        let .Some(root) = real_root else {
+            let strict: bool = std.sys.Env.var("CI") is .Some(v) && v == "true"
+            std.test.assert_msg(!strict, "cannot locate repository root for tls-limbo pin check in CI (set BDEV_REPO_ROOT)")
+            std.r#test.skip("repository root with tools/tls-limbo/main.blood not found")
+            return
         }
-
-        let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bdev-tl-pin")?
-        defer std.r#test.TempDir.close_quiet(move td)
-        let base: str = std.r#test.TempDir.path(td)
-        let bad_rev: str = bench_join(base, "bad-rev")
-        let bad_sha: str = bench_join(base, "bad-sha")
-        let sha: str = cli_sha256_hex(std.bytes.of_str(TLS_LIMBO_TEST_PAYLOAD))
-        tls_limbo_test_make_repo(bad_rev, "deadbeef", sha)?
-        tls_limbo_test_make_repo(bad_sha, TLS_LIMBO_TEST_REV, "deadbeef")?
-
-        provide { std.sys.Stdio.Capture } {
-            let r1 = tls_limbo_test_run_words(["--root", bad_rev], TLS_LIMBO_TEST_REV, sha)
-            assert r1 is .Err(BenchDie { code: 1u8, .. })
-            let r2 = tls_limbo_test_run_words(["--root", bad_sha], TLS_LIMBO_TEST_REV, sha)
-            assert r2 is .Err(BenchDie { code: 1u8, .. })
-        }
+        tls_limbo_check_pin(root, TLS_LIMBO_REV, TLS_LIMBO_SHA256)?
     }
 }
 
@@ -263,7 +308,7 @@ test "tls-limbo cache hit, corrupt re-download, bad download cleanup, unset HOME
         bsqlite_write_exec(bench_join(stubs, "blood"), TLS_LIMBO_STUB_BLOOD)?
         let path_val: str = "${stubs}:/usr/bin:/bin"
 
-        // 1. Bad download exits 1, removes limbo.tmp.*, and does not create cache_file.
+        // 1. Bad download exits 1, removes the sibling temp file, and does not create cache_file.
         let env_bad = std.sys.EnvMap.from_in(.Exact, [
             ("PATH", path_val.clone()), ("TMPDIR", tmp_dir.clone()),
             ("LIMBO_TEST_LOG", run_log.clone()), ("LIMBO_CURL_LOG", curl_log.clone()),
@@ -278,7 +323,7 @@ test "tls-limbo cache hit, corrupt re-download, bad download cleanup, unset HOME
             assert std.sys.Fs.list(cache_dir)?.is_empty()
         }
 
-        // 2. Corrupt cache triggers re-download, replaces cache_file, leaves no limbo.tmp.*.
+        // 2. Corrupt cache triggers re-download, replaces cache_file, and leaves only cache_file.
         std.sys.write_text(cache_file, "stale-corrupt\n")?
         let env_good = std.sys.EnvMap.from_in(.Exact, [
             ("PATH", path_val.clone()), ("TMPDIR", tmp_dir.clone()),
@@ -291,9 +336,13 @@ test "tls-limbo cache hit, corrupt re-download, bad download cleanup, unset HOME
                 "--root", repo.clone(), "--cache-dir", cache_dir.clone(), "--bin", runner.clone(),
             ], TLS_LIMBO_TEST_REV, sha) == .Ok(0u8)
             assert std.sys.Fs.read_text(cache_file)? == TLS_LIMBO_TEST_PAYLOAD
-            assert std.sys.Fs.list(cache_dir)?.len() == 1u64
+            let cache_entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(cache_dir)?
+            assert cache_entries.len() == 1u64 && cache_entries[0u64].name == "limbo-${TLS_LIMBO_TEST_REV}.json"
             let cargv: str = std.sys.Fs.read_text(curl_argv)?
             assert cargv.contains("--proto\n=https\n") && cargv.contains("--tlsv1.2\n")
+            let cargv_lines: Vec<str> = bench_lines(cargv)
+            let want_url: str = "https://raw.githubusercontent.com/C2SP/x509-limbo/${TLS_LIMBO_TEST_REV}/limbo.json"
+            assert !cargv_lines.is_empty() && cargv_lines[cargv_lines.len() - 1u64] == want_url
             let calls_after_dl: u64 = bench_lines(std.sys.Fs.read_text(curl_log)?).len()
             assert calls_after_dl == 2u64
 
