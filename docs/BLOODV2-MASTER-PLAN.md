@@ -83,3 +83,15 @@ Compiling and differentially testing 100+ target languages safely without instal
 - `upstream-blood` → [`anomalyco/blood`](https://github.com/anomalyco/blood) (`dev`, **MIT**, Copyright (c) 2026 Anomaly).
 - `upstream-ftlc` → [`rysana-os/ftlc`](https://github.com/rysana-os/ftlc) (`master`, **MIT + runtime exception**, Copyright (c) 2026 Rysana, Inc.; `"FTLC"` name/logo trademarked — sibling fork named **`Shatoshinakamoto/nexus-polycc`**!).
 - Never execute generated code outside a sandbox (`CCR-6`, `CWE-78`, `CWE-94`). Always inspect `blood lint --fix` diffs (`anomalyco/blood#4980`).
+
+---
+
+## 7. Missed Languages, Domain-Specific & Industrial Families Addendum (`2026-12-31`)
+
+Added to ensure zero notable ecosystem blind spots across embedded, networking, robotics, PLC, legacy, and research languages (all `planned` unless marked `verified-roundtrip` in Track B1):
+
+- **Application / Multi-target / Actor / Content-addressed:** **Haxe**, **Vala**, **Unison** (content-addressed functions), **Pony** (capability-secure actors), **Red / Rebol**, **Io**, **Self**, **Icon**, **SNOBOL4**, **Chapel**, **X10**.
+- **Networking, Tracing & Policy:** **P4** (programmable switches/DPUs), **BPFtrace**, **DTrace D**, **OpenSCAD** (parametric 3D CSG), **Slang** (unified GPU shaders).
+- **Industrial, Robotics & Embedded Control:** **IEC 61131-3** (`Structured Text` / `Ladder Diagram` / `FBD` PLC), **LabVIEW G**, **G-code** (CNC / 3D printing), **KRL** (KUKA) / **RAPID** (ABB) / **URScript**, **VHDL-AMS** / **Verilog-A** (analog/mixed-signal IC).
+- **Enterprise / Historical / Database:** **PL/I**, **REXX**, **MUMPS / M**, **Natural / ADABAS**, **Clarion**, **Clipper / Harbour**, **Visual FoxPro**, **CFML / ColdFusion**.
+- **Documents, Education, Shell & Build/Installer DSLs:** **Typst**, **LilyPond**, **Logo**, **Scratch / Blockly IR**, **Nushell**, **M4**, **Make / CMake / Ninja / Meson / Bazel Starlark**, **NSIS / WiX**.
