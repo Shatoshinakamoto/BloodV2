@@ -1,0 +1,219 @@
+/// Regression tests for `build_product_rt_consts_from_closed` and `build_product_collect_unit_rt_consts`.
+namespace blood.drive;
+
+priv fn ct_final_const(def: blood.Hash) -> blood.query.FinalConst {
+    let cid = blood.link.unit_id_content(def)
+    blood.query.FinalConst {
+        id: cid,
+        row: 0u64,
+        baked: blood.Baked {
+            def,
+            ty: blood.TyTree { types: blood.Types { nodes: [] }, root: blood.TY_ZERO },
+            refs: [],
+            nodes: [],
+            root: 0u32,
+        },
+        slice: blood.link.UnitConstSlice {
+            id: cid,
+            ty: 0u32,
+            types: [],
+            defs: [],
+            static_text: .None,
+            baked_bufs: [],
+        },
+    }
+}
+
+priv fn ct_empty_summary(id: blood.link.UnitId) -> blood.query.UnitSummary {
+    blood.query.UnitSummary {
+        id,
+        bucket: 0u8,
+        unit_digest: blood.zero_hash(),
+        abi: .None,
+        failure: .None,
+        flags: blood.query.UnitFlags { bits: 0u8 },
+        callees: [],
+        consts: [],
+        layouts: [],
+    }
+}
+
+priv fn ct_bundle(move consts: Vec<blood.query.FinalConst>) -> blood.query.ClosedBundle {
+    blood.query.ClosedBundle {
+        target: "x86_64-unknown-linux-gnu",
+        entry: .Main { lineage: blood.ingest.zero_lineage(), name: "app.main", entry_unit: 0u64 },
+        units: [],
+        unit_by_id: Map.new(),
+        unit_by_hash: Map.new(),
+        consts,
+        const_by_id: Map.new(),
+        nominals: Map.new(),
+        nominal_order: [],
+        runtime: [],
+        rt_by_name: Map.new(),
+        sigs: blood.Sigs.empty(),
+        def_rows: Map.new(),
+    }
+}
+
+priv fn ct_dev_row(id: blood_core.DefId, memo: blood.Hash) -> blood.query.DevRow {
+    blood.query.DevRow {
+        id: blood.link.unit_id_content(memo),
+        key: blood.query.DevKey { id },
+        name: blood_core.DefName { pkg: "app", ns: "app", label: "main" },
+        owner: "app.main",
+        memo,
+        stamp: memo,
+        signature: memo,
+        process: false,
+        counted: false,
+        step_impure: false,
+    }
+}
+
+test "build_product_rt_consts_from_closed sorts, deduplicates, excludes graph consts, and fails closed" {
+    let entry_id = blood_core.DefId { hi: 1u64, lo: 1u64 }
+    let memo = blood.Hash { a: 1u64, b: 2u64, c: 3u64, d: 4u64 }
+    let req = blood.query.LinkRequest {
+        roots: .Main { entry: blood.query.as_lineage(entry_id) },
+        target: "x86_64-unknown-linux-gnu",
+    }
+    let keep_lo = blood_core.DefId { hi: 11u64, lo: 22u64 }
+    let keep_hi = blood_core.DefId { hi: 77u64, lo: 88u64 }
+    let in_graph = blood_core.DefId { hi: 33u64, lo: 44u64 }
+    let pinned = blood.Hash { a: 100u64, b: 200u64, c: 300u64, d: 1u64 }
+
+    let empty_link = blood.query.LinkInputs {
+        request: req.clone(),
+        units: [],
+        graph: [],
+        cones: [],
+    }
+    let prog_one = ct_bundle([ct_final_const(blood.slot_lineage_handle(keep_lo.hi, keep_lo.lo))])
+    assert build_product_rt_consts_from_closed(empty_link, prog_one) == .Some([])
+
+    let graph: Vec<blood.query.ClosedNodeEntry> = [
+        blood.query.ClosedNodeEntry {
+            node: .Member { def: blood.query.as_lineage(in_graph) },
+            summary: ct_empty_summary(blood.link.unit_id_content(memo)),
+        },
+        blood.query.ClosedNodeEntry {
+            node: .Inst { memo },
+            summary: ct_empty_summary(blood.link.unit_id_content(memo)),
+        },
+    ]
+    let link = blood.query.LinkInputs {
+        request: req,
+        units: [ct_dev_row(entry_id, memo)],
+        graph,
+        cones: [],
+    }
+
+    assert build_product_rt_consts_from_closed(link, ct_bundle([])) == .Some([])
+
+    // `prog.units` is intentionally empty: extraction reads only `prog.consts`, never unit bodies.
+    let prog = ct_bundle([
+        ct_final_const(blood.slot_lineage_handle(keep_hi.hi, keep_hi.lo)),
+        ct_final_const(blood.slot_lineage_handle(in_graph.hi, in_graph.lo)),
+        ct_final_const(blood.slot_lineage_handle(keep_lo.hi, keep_lo.lo)),
+        ct_final_const(blood.slot_lineage_handle(keep_hi.hi, keep_hi.lo)),
+    ])
+    let want: Vec<blood_core.DefId> = [keep_lo, keep_hi]
+    want.sort()
+    assert build_product_rt_consts_from_closed(link, prog) == .Some(want)
+
+    // Any non-lineage `baked.def` fails closed.
+    let bad = ct_bundle([
+        ct_final_const(blood.slot_lineage_handle(keep_lo.hi, keep_lo.lo)),
+        ct_final_const(pinned),
+    ])
+    assert build_product_rt_consts_from_closed(link, bad) is .None
+}
+
+test "build_product_collect_unit_rt_consts filters refs and rejects length mismatches" {
+    let keep_id = blood_core.DefId { hi: 11u64, lo: 22u64 }
+    let in_graph_id = blood_core.DefId { hi: 33u64, lo: 44u64 }
+    let quote_id = blood_core.DefId { hi: 55u64, lo: 66u64 }
+    let skip_id = blood_core.DefId { hi: 99u64, lo: 111u64 }
+    let pinned = blood.Hash { a: 100u64, b: 200u64, c: 300u64, d: 1u64 }
+    let graph_nodes = Set.new<blood.query.CloseNode>()
+    let _ = graph_nodes.insert(.Member { def: blood.query.as_lineage(in_graph_id) })
+
+    let refs: Vec<Option<blood.Hash>> = [
+        .None,
+        .Some(pinned),
+        .Some(blood.slot_lineage_handle(quote_id.hi, quote_id.lo)),
+        .Some(blood.slot_lineage_handle(in_graph_id.hi, in_graph_id.lo)),
+        .Some(blood.slot_lineage_handle(keep_id.hi, keep_id.lo)),
+    ]
+    let urefs: Vec<blood.UnitRef> = [
+        .Here,
+        .Here,
+        .QuoteDef { slot: 0u16 },
+        .Member { index: 0u32, type_args: [], evidence: [] },
+        .Member { index: 1u32, type_args: [], evidence: [] },
+    ]
+    let out = Set.new<blood_core.DefId>()
+    assert build_product_collect_unit_rt_consts(refs.view_of(), urefs.view_of(), graph_nodes, mut out)
+    assert out.len() == 1u64 && out.contains(keep_id)
+
+    let scratch = Set.new<blood_core.DefId>()
+    let no_refs: Vec<Option<blood.Hash>> = []
+    let one_uref: Vec<blood.UnitRef> = [.Here]
+    let one_ref: Vec<Option<blood.Hash>> = [.Some(blood.slot_lineage_handle(skip_id.hi, skip_id.lo))]
+    let no_urefs: Vec<blood.UnitRef> = []
+    assert !build_product_collect_unit_rt_consts(no_refs.view_of(), one_uref.view_of(), graph_nodes, mut scratch)
+    assert !build_product_collect_unit_rt_consts(one_ref.view_of(), no_urefs.view_of(), graph_nodes, mut scratch)
+    assert scratch.len() == 0u64
+}
+
+test "warm dev 1-line edit keeps rt_consts matching uncached build_product_effective on second-chance" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        if blood.drive_core.host_target().is_windows() { return }
+        let dir = std.os.temp_dir(sse_tmp(), "b2-bp-lazy-rt-consts")?
+        defer { std.os.remove_all(dir) ?? () }
+        let saved = bp_quiet()
+        defer { bp_restore(saved) }
+        let root = "$dir/app"
+        let db = "$dir/db"
+        let out = "$dir/out/app"
+        std.sys.Fs.make_dir_all("$dir/out")?
+        bp_write("$root/package.blood", "Package { name: \"app\" }\n")?
+        bp_write("$root/main.blood", "namespace app;\nstruct Pair { a: u8, b: u8 }\nfn mk() -> Pair { Pair { a: 10u8, b: 7u8 } }\nconst APP_PAIR: Pair = mk()\nfn main() -> u8 { APP_PAIR.a + APP_PAIR.b }\n")?
+        bp_write("$root/other.blood", "namespace app;\npriv fn unused() -> u8 { 1u8 }\n")?
+        let cmd = Command.Build { entry: "app.main", out: out.clone(), dev: true }
+
+        // Cold dev build seeds the close cache and dev scan table.
+        assert bp_build(db, root, cmd)? == 0
+        assert bp_exit(out)? == 17u32
+        let r0 = bp_receipt(db) ?? fail std.sys.io(std.sys.IoKind.NotFound, "missing r0")
+        let rc0 = r0.rt_consts ?? fail std.sys.io(std.sys.IoKind.NotFound, "missing rc0")
+
+        // Warm 1-line edit rebuilds via the closed bundle and keeps identical runtime consts.
+        bp_write("$root/main.blood", "namespace app;\nstruct Pair { a: u8, b: u8 }\nfn mk() -> Pair { Pair { a: 10u8, b: 7u8 } }\nconst APP_PAIR: Pair = mk()\nfn main() -> u8 { APP_PAIR.a + APP_PAIR.b + 1u8 }\n")?
+        assert bp_build(db, root, cmd)? == 0
+        assert bp_exit(out)? == 18u32
+        let ino1 = bp_ino(out)
+        let r1 = bp_receipt(db) ?? fail std.sys.io(std.sys.IoKind.NotFound, "missing r1")
+        let eff1 = r1.effective ?? fail std.sys.io(std.sys.IoKind.NotFound, "missing eff1")
+        let rc1 = r1.rt_consts ?? fail std.sys.io(std.sys.IoKind.NotFound, "missing rc1")
+        assert rc1.defs == rc0.defs
+
+        // Drop `rt_consts` from the saved receipt so second-chance runs `build_product_effective(..., .None)`
+        // (decoding `.CheckedUnit` for every non-graph unit) and must match `eff1` and `rc1.defs` exactly.
+        let fin_dir = "$db/k2-objects/finished"
+        let entries = std.sys.Fs.list(fin_dir)?
+        assert entries.len() == 1u64
+        let stripped = BuildReceipt { rt_consts: .None, ..r1 }
+        std.sys.Fs.write("$fin_dir/${entries[0].name}", blood.store_v2.envelope(BUILD_PRODUCT_TAG, blood_core.packed(stripped)))?
+
+        bp_write("$root/other.blood", "// unrelated comment\nnamespace app;\npriv fn unused() -> u8 { 1u8 }\n")?
+        assert bp_build(db, root, cmd)? == 0
+        assert bp_exit(out)? == 18u32
+        assert bp_ino(out) == ino1
+        let r2 = bp_receipt(db) ?? fail std.sys.io(std.sys.IoKind.NotFound, "missing r2")
+        assert r2.effective == .Some(eff1)
+        let rc2 = r2.rt_consts ?? fail std.sys.io(std.sys.IoKind.NotFound, "missing rc2")
+        assert rc2.defs == rc1.defs
+    }
+}
