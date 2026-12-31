@@ -172,7 +172,7 @@ pub enum Cmd {
         blood: Option<str>,
         @cli.Command(help: "Write to-X.Y.Z.blood in place and remove folded to-X.Y.Z.d/ fragments (Linux/macOS)")
         apply: bool,
-        @cli.Command(help: "Write folded migration to PATH without modifying releases/migrations", value_name: "PATH")
+        @cli.Command(help: "Write folded migration to PATH instead of folding in place", value_name: "PATH")
         out: Option<str>,
         @cli.Command(help: "Emit the compiler's single-line JSON output")
         json: bool,
