@@ -14,6 +14,13 @@ MATH_JSON = ROOT / "examples" / "bv2" / "math_guard.bv2.json"
 KERNEL_BV2 = ROOT / "examples" / "bv2" / "kernel_mmio_guard.bv2"
 RS_GUARD_BV2 = ROOT / "examples" / "bv2" / "rs_shard_guard.bv2"
 ASYM_UPLINK_BV2 = ROOT / "examples" / "bv2" / "asym_uplink_guard.bv2"
+V5_GUARDS = (
+    ("mttdl_guard", ROOT / "examples" / "bv2" / "mttdl_guard.bv2"),
+    ("wear_tbw_guard", ROOT / "examples" / "bv2" / "wear_tbw_guard.bv2"),
+    ("root_budget_guard", ROOT / "examples" / "bv2" / "root_budget_guard.bv2"),
+    ("kv_batch_intensity", ROOT / "examples" / "bv2" / "kv_batch_intensity.bv2"),
+    ("fair_fee_guard", ROOT / "examples" / "bv2" / "fair_fee_guard.bv2"),
+)
 
 
 class EditionDriftTest(unittest.TestCase):
@@ -46,6 +53,17 @@ class EditionDriftTest(unittest.TestCase):
         receipt = run_drift_matrix(doc, editions)
         self.assertEqual(receipt["failed"], 0, msg=json.dumps(receipt, indent=2))
         self.assertGreaterEqual(receipt["passed"], 14)
+
+    def test_whitepaper_v5_guards_pass_all_installed_editions(self) -> None:
+        editions = json.loads(DEFAULT_EDITIONS.read_text(encoding="utf-8"))
+        for mod_name, path in V5_GUARDS:
+            doc = parse_bv2(path.read_text(encoding="utf-8"))
+            self.assertEqual(doc["module"], mod_name)
+            self.assertEqual(doc["functions"][0]["needs"], [])
+            self.assertEqual(doc["functions"][0]["fails"], [])
+            receipt = run_drift_matrix(doc, editions)
+            self.assertEqual(receipt["failed"], 0, msg=f"{mod_name}: {json.dumps(receipt, indent=2)}")
+            self.assertGreaterEqual(receipt["passed"], 14)
 
 
 if __name__ == "__main__":

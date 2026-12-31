@@ -1,0 +1,23 @@
+// BloodV2 pure Whitepaper v6.0 fair fee & anti-greed ceiling guard.
+// Verifies provider keeps at least unit_cost_min * 10000 bps after protocol
+// fee, protocol take-rate <= 1500 bps (15%), and overage <= 11500 bps (1.15x).
+module fair_fee_guard;
+
+fn provider_margin_slack_micro(price_micro: i64, fee_bps: i64, unit_cost_micro: i64, overage_bps: i64) -> i64
+    needs []
+    fails []
+    requires(price_micro >= 1)
+    requires(price_micro <= 100000000)
+    requires(fee_bps >= 0)
+    requires(fee_bps <= 1500)
+    requires(unit_cost_micro >= 1)
+    requires(unit_cost_micro <= 100000000)
+    requires(overage_bps >= 10000)
+    requires(overage_bps <= 11500)
+    requires(price_micro * (10000 - fee_bps) >= unit_cost_micro * 11500)
+    requires(price_micro * 10000 <= unit_cost_micro * 15000)
+{
+    price_micro * (10000 - fee_bps) - unit_cost_micro * 11500
+}
+
+entry provider_margin_slack_micro(350000, 500, 250000, 10000);

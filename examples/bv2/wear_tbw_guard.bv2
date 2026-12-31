@@ -1,0 +1,21 @@
+// BloodV2 pure Whitepaper v5.0 SSD TBW write-wear guard (companion to nxdb wear.rs).
+// Enforces daily_write_gb * waf_x * days <= budget_gb with zero capabilities.
+module wear_tbw_guard;
+
+fn wear_headroom_gb(daily_write_gb: i64, waf_x: i64, days: i64, budget_gb: i64) -> i64
+    needs []
+    fails []
+    requires(daily_write_gb >= 0)
+    requires(daily_write_gb <= 10000)
+    requires(waf_x >= 1)
+    requires(waf_x <= 10)
+    requires(days >= 1)
+    requires(days <= 366)
+    requires(budget_gb >= 1)
+    requires(budget_gb <= 10000000)
+    requires(daily_write_gb * waf_x * days <= budget_gb)
+{
+    budget_gb - daily_write_gb * waf_x * days
+}
+
+entry wear_headroom_gb(1, 3, 365, 3000);

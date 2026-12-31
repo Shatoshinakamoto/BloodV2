@@ -1,0 +1,20 @@
+// BloodV2 pure Whitepaper v5.0 MTTDL repair-slack guard.
+// Checks 24 * mttf_days >= mttr_hours * min_ratio_x using integer arithmetic
+// with zero capabilities (needs [], fails []).
+module mttdl_guard;
+
+fn repair_slack_hours(mttf_days: i64, mttr_hours: i64, min_ratio_x: i64) -> i64
+    needs []
+    fails []
+    requires(mttf_days >= 1)
+    requires(mttf_days <= 3650)
+    requires(mttr_hours >= 1)
+    requires(mttr_hours <= 720)
+    requires(min_ratio_x >= 1)
+    requires(min_ratio_x <= 1000)
+    requires(24 * mttf_days >= mttr_hours * min_ratio_x)
+{
+    24 * mttf_days - mttr_hours * min_ratio_x
+}
+
+entry repair_slack_hours(180, 24, 100);

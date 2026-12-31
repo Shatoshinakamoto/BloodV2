@@ -1,0 +1,21 @@
+// BloodV2 pure Whitepaper v5.0 single root agent budget guard (companion to IDE budgets.rs).
+// Caps fanout <= 8 (anti-gear-buy rule) and prevents k^d child spend explosions.
+module root_budget_guard;
+
+fn root_token_slack(root_cap: i64, spent: i64, child_reserve: i64, fanout: i64) -> i64
+    needs []
+    fails []
+    requires(root_cap >= 1)
+    requires(root_cap <= 10000000)
+    requires(spent >= 0)
+    requires(spent <= 10000000)
+    requires(child_reserve >= 0)
+    requires(child_reserve <= 1000000)
+    requires(fanout >= 1)
+    requires(fanout <= 8)
+    requires(spent + child_reserve * fanout <= root_cap)
+{
+    root_cap - spent - child_reserve * fanout
+}
+
+entry root_token_slack(100000, 20000, 5000, 4);

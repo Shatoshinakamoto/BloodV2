@@ -1,0 +1,21 @@
+// BloodV2 pure Whitepaper v5.0 HorizonKV batch VRAM headroom guard.
+// Verifies weights_mib + hot_kv_per_seq_mib * batch_b <= vram_budget_mib (e.g., RTX 4090 B=16).
+module kv_batch_intensity;
+
+fn vram_kv_slack_mib(vram_budget_mib: i64, weights_mib: i64, hot_kv_per_seq_mib: i64, batch_b: i64) -> i64
+    needs []
+    fails []
+    requires(vram_budget_mib >= 1)
+    requires(vram_budget_mib <= 1048576)
+    requires(weights_mib >= 1)
+    requires(weights_mib <= 524288)
+    requires(hot_kv_per_seq_mib >= 0)
+    requires(hot_kv_per_seq_mib <= 65536)
+    requires(batch_b >= 1)
+    requires(batch_b <= 256)
+    requires(weights_mib + hot_kv_per_seq_mib * batch_b <= vram_budget_mib)
+{
+    vram_budget_mib - weights_mib - hot_kv_per_seq_mib * batch_b
+}
+
+entry vram_kv_slack_mib(24576, 2200, 52, 16);
