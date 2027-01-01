@@ -583,8 +583,57 @@ def _process_one_repo(
         }
 
 
-def run_wave4(corpus_dir: Path, summary_md: Path, citations_md: Path, *, workers: int = 8) -> dict[str, Any]:
+def parse_shard_spec(spec: str) -> tuple[int, int]:
+    """Parse 1-indexed `--shard i/N` specification (#14324)."""
+    if not isinstance(spec, str) or "/" not in spec:
+        raise ValueError(f"invalid shard spec {spec!r}; expected 'i/N' (1 <= i <= N)")
+    parts = spec.strip().split("/")
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise ValueError(f"invalid shard spec {spec!r}; expected positive integers 'i/N'")
+    idx, total = int(parts[0]), int(parts[1])
+    if total < 1 or idx < 1 or idx > total:
+        raise ValueError(f"invalid shard bounds {idx}/{total}; require 1 <= i <= N and N >= 1")
+    return idx, total
+
+
+def select_shard(items: list[Any], shard_index: int, shard_total: int) -> list[Any]:
+    """Deterministically partition `items` into disjoint, complete shards (#14324)."""
+    if shard_total < 1 or shard_index < 1 or shard_index > shard_total:
+        raise ValueError(f"invalid shard bounds {shard_index}/{shard_total}")
+    return [item for i, item in enumerate(items) if (i % shard_total) == (shard_index - 1)]
+
+
+def slowest_k(results: list[dict[str, Any]], k: int) -> list[dict[str, Any]]:
+    """Return top-K slowest repo results sorted by descending `ms` (#14324)."""
+    limit = int(k)
+    if limit <= 0:
+        return []
+    ordered = sorted(results, key=lambda r: (-float(r.get("ms", 0.0)), str(r.get("repo", ""))))
+    return [
+        {
+            "repo": str(r.get("repo", "")),
+            "lang": str(r.get("lang", "")),
+            "ms": float(r.get("ms", 0.0)),
+            "ok": bool(r.get("ok", False)),
+        }
+        for r in ordered[:limit]
+    ]
+
+
+def run_wave4(
+    corpus_dir: Path,
+    summary_md: Path,
+    citations_md: Path,
+    *,
+    workers: int = 8,
+    shard: str | None = None,
+    slowest: int = 0,
+) -> dict[str, Any]:
     t0 = time.perf_counter()
+    shard_info: dict[str, int] | None = None
+    if shard is not None:
+        s_idx, s_tot = parse_shard_spec(shard)
+        shard_info = {"index": s_idx, "total": s_tot}
     v1_doc = bv2parse.parse_bv2(BV2_V1)
     v2_doc = bv2parse.parse_bv2(BV2_V2)
 
@@ -602,6 +651,8 @@ def run_wave4(corpus_dir: Path, summary_md: Path, citations_md: Path, *, workers
     host_matrix = _host_compile_and_run_matrix(v1_doc, v2_doc)
 
     repo_dirs = sorted(p for p in corpus_dir.iterdir() if p.is_dir() and (p / ".git").is_dir())
+    if shard_info is not None:
+        repo_dirs = select_shard(repo_dirs, shard_info["index"], shard_info["total"])
     with tempfile.TemporaryDirectory(prefix="bv2_w4_repos_") as tmp:
         scratch_root = Path(tmp)
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(16, workers))) as ex:
@@ -670,6 +721,12 @@ def run_wave4(corpus_dir: Path, summary_md: Path, citations_md: Path, *, workers
         for r in failed_items[:30]:
             lines.append(f"- `{r['repo']}` (`{r['lang']}`): `{r['error']}`")
 
+    slowest_items = slowest_k(results, slowest)
+    if slowest_items:
+        lines += ["", f"## 6. Slowest {len(slowest_items)} Repositories", "", "| Repo | Lang | OK | Time (ms) |", "|---|---|---|---:|"]
+        for s in slowest_items:
+            lines.append(f"| `{s['repo']}` | `{s['lang']}` | `{s['ok']}` | {s['ms']} |")
+
     summary_md.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
     # Citations ledger
@@ -688,6 +745,7 @@ def run_wave4(corpus_dir: Path, summary_md: Path, citations_md: Path, *, workers
     return {
         "schema": "nexus-blood.corpus-wave4-roundtrip.v1",
         "ok": len(failed_items) == 0 and host_pass_cnt == host_avail_cnt,
+        "shard": shard_info,
         "repos_tested": len(results),
         "repos_passed": passed,
         "repos_failed": len(failed_items),
@@ -699,6 +757,7 @@ def run_wave4(corpus_dir: Path, summary_md: Path, citations_md: Path, *, workers
         "host_toolchains_available": host_avail_cnt,
         "host_verified_repos": host_verified_repos,
         "wall_ms": wall_ms,
+        "slowest": slowest_items,
         "failed_sample": failed_items[:10],
         "host_matrix": host_matrix,
     }
@@ -710,8 +769,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--summary-md", type=Path, required=True)
     ap.add_argument("--citations-md", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--shard", default=None, help="Optional 1-indexed shard partition 'i/N' (#14324)")
+    ap.add_argument("--slowest", type=int, default=0, help="Report top-K slowest repositories (#14324)")
     args = ap.parse_args(argv)
-    res = run_wave4(args.corpus_dir, args.summary_md, args.citations_md, workers=args.workers)
+    res = run_wave4(args.corpus_dir, args.summary_md, args.citations_md, workers=args.workers, shard=args.shard, slowest=args.slowest)
     print(json.dumps(res, indent=2))
     return 0 if res["ok"] else 1
 

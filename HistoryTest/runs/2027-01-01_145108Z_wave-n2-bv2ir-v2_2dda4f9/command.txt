@@ -1,0 +1,1 @@
+python -m unittest tools/bv2emit/test_bv2_ir_v2_and_wizard.py

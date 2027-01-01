@@ -1,0 +1,7 @@
+verdict: pass
+exit_code: 0
+duration_s: 7.077
+passed: 5
+failed: 0
+skipped: 0
+summary: 5/5 BV2-IR v2 + wizard tests pass live across 8 targets + JS

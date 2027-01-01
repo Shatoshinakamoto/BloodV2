@@ -19,6 +19,8 @@ import argparse
 import collections
 import json
 import os
+import re
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,10 @@ from typing import Any
 MAX_WALK_ENTRIES = 4096
 MAX_DEPTH = 4
 MAX_CONTENT_PROBES = 64
+_BARE_DRIVE_RE = re.compile(r"^[A-Za-z]:\Z")
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+_IO_REPARSE_TAG_SYMLINK = 0xA000000C
 SKIP_DIRS = {
     ".git", "node_modules", "target", ".venv", "venv", "dist", "build",
     "__pycache__", ".next", ".cache", "zig-cache", "zig-out", "_build",
@@ -244,9 +250,59 @@ EXACT_MARKER_MAP, EXT_ECO_MARKER_MAP = _build_marker_maps()
 CONFIG_FORMAT_EXTS = frozenset((".toml", ".yaml", ".yml", ".json", ".xml", ".ini", ".csv", ".tsv", ".md"))
 
 
+def is_bare_drive_prefix(raw: str | Path) -> bool:
+    """Return True for Windows bare drive prefixes like 'C:' or 'A:' (#14329)."""
+    return bool(_BARE_DRIVE_RE.fullmatch(str(raw)))
+
+
+def normalize_drive_root(raw: str | Path) -> str:
+    """Normalize Windows bare drive prefixes ('C:' -> 'C:\\\\') so joins never collapse (#14329)."""
+    text = str(raw)
+    if _BARE_DRIVE_RE.fullmatch(text):
+        return text + "\\"
+    return text
+
+
+def safe_join_path(base: str | Path, *parts: str) -> Path:
+    """Join relative segments onto `base` without Windows bare drive-prefix collapse (#14329, CWE-22)."""
+    base_str = normalize_drive_root(base)
+    out = Path(base_str)
+    for part in parts:
+        if not isinstance(part, str) or not part:
+            raise ValueError(f"unsafe empty path part: {part!r} (CWE-22)")
+        if part.startswith(("/", "\\")) or _DRIVE_PREFIX_RE.match(part):
+            raise ValueError(f"unsafe rooted/drive path part: {part!r} (CWE-22)")
+        segs = part.replace("\\", "/").split("/")
+        if ".." in segs:
+            raise ValueError(f"unsafe traversal path part: {part!r} (CWE-22)")
+        out = out.joinpath(*[s for s in segs if s and s != "."])
+    return out
+
+
+def is_symlink_or_reparse(path: str | Path) -> bool:
+    """Refuse POSIX symlinks and Windows symlink/junction reparse points via `os.lstat` (#14391, CWE-59)."""
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    reparse_tag = getattr(st, "st_reparse_tag", 0)
+    return reparse_tag in (_IO_REPARSE_TAG_SYMLINK, _IO_REPARSE_TAG_MOUNT_POINT)
+
+
+def refuse_if_symlink(path: str | Path, label: str = "path") -> None:
+    """Fail closed via `os.lstat` if `path` exists and is a symlink or reparse junction (#14391, CWE-59)."""
+    try:
+        is_link = is_symlink_or_reparse(path)
+    except FileNotFoundError:
+        return
+    if is_link:
+        raise ValueError(f"refusing symlink {label}: {path} (CWE-59)")
+
+
 def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[str, Any]:
-    root = repo_dir.resolve()
-    if not root.is_dir() or repo_dir.is_symlink():
+    raw_repo = Path(normalize_drive_root(repo_dir))
+    refuse_if_symlink(raw_repo, "repo_dir")
+    root = raw_repo.resolve()
+    if not root.is_dir():
         raise ValueError(f"repo_dir must be a non-symlink directory: {repo_dir}")
 
     plat = (target_os or ("windows" if os.name == "nt" else sys.platform)).lower()
@@ -260,22 +316,40 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
     configs_found: list[str] = []
     configs_seen: set[str] = set()
     opaque_triggers: set[str] = set()
+    def _safe_is_dir(p: Path) -> bool:
+        try:
+            return (not is_symlink_or_reparse(p)) and p.is_dir()
+        except OSError:
+            return False
+
+    def _safe_is_file(p: Path) -> bool:
+        try:
+            return (not is_symlink_or_reparse(p)) and p.is_file()
+        except OSError:
+            return False
+
     with os.scandir(root) as root_it:
-        has_license = any(
-            ent.is_file() and (
-                ent.name in ("LICENSE", "LICENCE", "COPYING")
-                or ent.name.upper().startswith(("LICENSE-", "LICENSE.", "LICENCE-", "LICENCE.", "COPYING-", "COPYING."))
-            )
-            for ent in root_it
-        )
+        has_license = False
+        for ent in root_it:
+            try:
+                if is_symlink_or_reparse(ent.path):
+                    continue
+                if ent.is_file(follow_symlinks=False) and (
+                    ent.name in ("LICENSE", "LICENCE", "COPYING")
+                    or ent.name.upper().startswith(("LICENSE-", "LICENSE.", "LICENCE-", "LICENCE.", "COPYING-", "COPYING."))
+                ):
+                    has_license = True
+                    break
+            except OSError:
+                continue
     env_state: dict[str, bool] = {
-        "node_modules_present": (root / "node_modules").is_dir(),
-        "venv_present": (root / ".venv").is_dir() or (root / "venv").is_dir(),
-        "cargo_target_present": (root / "target").is_dir(),
-        "compile_commands_present": (root / "compile_commands.json").is_file(),
-        "tsconfig_present": (root / "tsconfig.json").is_file(),
-        "clangd_present": (root / ".clangd").is_file(),
-        "editorconfig_present": (root / ".editorconfig").is_file(),
+        "node_modules_present": _safe_is_dir(root / "node_modules"),
+        "venv_present": _safe_is_dir(root / ".venv") or _safe_is_dir(root / "venv"),
+        "cargo_target_present": _safe_is_dir(root / "target"),
+        "compile_commands_present": _safe_is_file(root / "compile_commands.json"),
+        "tsconfig_present": _safe_is_file(root / "tsconfig.json"),
+        "clangd_present": _safe_is_file(root / ".clangd"),
+        "editorconfig_present": _safe_is_file(root / ".editorconfig"),
         "license_present": has_license,
     }
     ext_counts: dict[str, int] = {}
@@ -295,14 +369,17 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
             with os.scandir(cur_str) as it:
                 for ent in it:
                     name = ent.name
-                    if ent.is_symlink():
+                    try:
+                        if is_symlink_or_reparse(ent.path):
+                            continue
+                        if ent.is_dir(follow_symlinks=False):
+                            if depth < MAX_DEPTH and name not in SKIP_DIRS:
+                                child_rel = f"{rel_prefix}{name}/" if rel_prefix else f"{name}/"
+                                sub_dirs.append((ent.path, child_rel, depth + 1, dir_in_contrib or name.lower() == "contrib"))
+                        else:
+                            file_entries.append((name, ent.path))
+                    except OSError:
                         continue
-                    if ent.is_dir(follow_symlinks=False):
-                        if depth < MAX_DEPTH and name not in SKIP_DIRS:
-                            child_rel = f"{rel_prefix}{name}/" if rel_prefix else f"{name}/"
-                            sub_dirs.append((ent.path, child_rel, depth + 1, dir_in_contrib or name.lower() == "contrib"))
-                    else:
-                        file_entries.append((name, ent.path))
         except OSError:
             continue
         if sub_dirs:
@@ -463,9 +540,10 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
 
 def emit_starter_bundle(cfg: dict[str, Any], out_dir: Path) -> list[str]:
     """Write opt-in one-command starter workspace config files (zero auto-execution)."""
-    if out_dir.exists() and out_dir.is_symlink():
-        raise ValueError(f"refusing symlink out_dir: {out_dir}")
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_norm = Path(normalize_drive_root(out_dir))
+    refuse_if_symlink(out_norm, "out_dir")
+    out_norm.mkdir(parents=True, exist_ok=True)
+    out_dir = out_norm
     written: list[str] = []
 
     (out_dir / "nexus-workspace.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")

@@ -106,14 +106,26 @@ def _git_head(repo: Path) -> str:
 
 
 def _safe_child(root: Path, rel: str) -> Path:
-    if not rel or rel.startswith("/") or rel.startswith("\\") or ".." in Path(rel).parts:
+    if not isinstance(rel, str) or not rel:
         raise ValueError(f"unsafe relative path: {rel!r} (CWE-22)")
-    resolved_root = root.resolve()
-    cand = (resolved_root / rel).resolve()
+    if rel.startswith(("/", "\\")) or workspace_setup.is_bare_drive_prefix(rel):
+        raise ValueError(f"unsafe relative path: {rel!r} (CWE-22)")
+    if len(rel) >= 2 and rel[0].isalpha() and rel[1] == ":":
+        raise ValueError(f"unsafe drive-qualified relative path: {rel!r} (CWE-22)")
+    if ".." in rel.replace("\\", "/").split("/"):
+        raise ValueError(f"unsafe relative path: {rel!r} (CWE-22)")
+    norm_root = Path(workspace_setup.normalize_drive_root(root))
+    workspace_setup.refuse_if_symlink(norm_root, "root")
+    resolved_root = norm_root.resolve()
+    joined = workspace_setup.safe_join_path(resolved_root, rel)
+    # Refuse symlinks/reparse points on every intermediate and leaf component (#14391, CWE-59).
+    cur = resolved_root
+    for part in joined.relative_to(resolved_root).parts:
+        cur = cur / part
+        workspace_setup.refuse_if_symlink(cur, rel)
+    cand = joined.resolve()
     if not cand.is_relative_to(resolved_root):
         raise ValueError(f"path escapes root: {rel!r} (CWE-22)")
-    if cand.exists() and cand.is_symlink():
-        raise ValueError(f"refusing symlink: {rel!r} (CWE-59)")
     return cand
 
 
@@ -221,18 +233,20 @@ def infer_target_lang(detected: dict[str, Any]) -> str:
 
 def init_workspace(source_repo: Path, workspace_dir: Path, *, target_lang: str = "auto", target_os: str | None = None) -> dict[str, Any]:
     """Create a dedicated non-destructive conversion workspace mirroring `source_repo`."""
-    src = source_repo.resolve()
-    if not src.is_dir() or source_repo.is_symlink():
+    src_norm = Path(workspace_setup.normalize_drive_root(source_repo))
+    ws_norm = Path(workspace_setup.normalize_drive_root(workspace_dir))
+    workspace_setup.refuse_if_symlink(src_norm, "source_repo")
+    workspace_setup.refuse_if_symlink(ws_norm, "workspace_dir")
+    src = src_norm.resolve()
+    if not src.is_dir():
         raise ValueError("source_repo must be a non-symlink directory")
-    if workspace_dir.exists() and workspace_dir.is_symlink():
-        raise ValueError("workspace_dir must not be a symlink")
 
     detected = workspace_setup.detect_workspace(src, target_os=target_os)
     resolved_lang = infer_target_lang(detected) if target_lang == "auto" else target_lang
     if resolved_lang not in bv2emit.get_all_langs():
         raise ValueError(f"unsupported target_lang: {resolved_lang!r}")
 
-    ws_root = workspace_dir.resolve()
+    ws_root = ws_norm.resolve()
     for sub in ("src_bv2", "generated", "exports", "config", "traces"):
         (ws_root / sub).mkdir(parents=True, exist_ok=True)
 

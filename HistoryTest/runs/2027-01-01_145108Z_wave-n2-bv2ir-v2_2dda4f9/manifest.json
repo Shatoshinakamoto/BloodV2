@@ -1,0 +1,36 @@
+{
+  "area": "wave-n2-bv2ir-v2",
+  "branch_or_pr": "main",
+  "commit": "2dda4f9",
+  "date_utc": "2027-01-01T14:51:08.815071+00:00",
+  "duration_s": 7.077,
+  "exit_code": 0,
+  "files": {
+    "RUN.md": {
+      "bytes": 680,
+      "sha256": "d2456f556fad4ceb44a9d46815605c2d7daad24716e530f43c2b878bf83ee597"
+    },
+    "command.txt": {
+      "bytes": 62,
+      "sha256": "a77a96dff654866a7a8558137af82fd68d228caa15b9737e78e3610c9611a648"
+    },
+    "environment.md": {
+      "bytes": 137,
+      "sha256": "c4b2f11729c775052f8ea4e94f359765d9781afcf38f1cdab6e2110fadf919f4"
+    },
+    "logs/output.log": {
+      "bytes": 104,
+      "sha256": "0667edc9045da31853cc605c8a40eaa70699710d0f58d5adcd78fc820fb5d4af"
+    },
+    "results/summary.txt": {
+      "bytes": 146,
+      "sha256": "6ee3e8a4ad6bc7a92c72f878340c9232796e6e57789dc33f79dc05f63a16056f"
+    }
+  },
+  "machine": "user-pc-windows",
+  "previous_manifest_sha256": "84a39a761bc77377b34bbd577bb36f2e0cb5e6eb87dcbe95e769d0109e7fa5b7",
+  "previous_run_id": "2027-01-01_133943Z_wave4-roundtrip_ed3c8ee",
+  "run_id": "2027-01-01_145108Z_wave-n2-bv2ir-v2_2dda4f9",
+  "schema": "nexus.history-test.manifest.v1",
+  "verdict": "pass"
+}
