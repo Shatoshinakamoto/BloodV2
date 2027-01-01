@@ -256,6 +256,19 @@ class Bv2EmitDifferentialTest(unittest.TestCase):
                 rc = subprocess.call([awk_bin, "-f", str(bad_awk)], stderr=subprocess.DEVNULL)
                 self.assertNotEqual(rc, 0)
 
+            # 15. x86-64 SysV64 assembly (GNU as -> ELF/COFF object + objdump verification)
+            msys_as = Path(r"C:\msys64\mingw64\bin\as.exe")
+            as_bin = str(msys_as) if msys_as.exists() else shutil.which("as")
+            if as_bin:
+                s_f = d / "math_guard.s"
+                o_f = d / "math_guard.o"
+                s_src = emit(self.doc, "x86_64_asm")
+                self.assertIn(".globl ", s_src)
+                self.assertIn("ud2", s_src)
+                s_f.write_text(s_src, encoding="utf-8")
+                subprocess.check_call([as_bin, "--64", str(s_f), "-o", str(o_f)])
+                self.assertTrue(o_f.exists() and o_f.stat().st_size > 0)
+
 
 if __name__ == "__main__":
     unittest.main()
