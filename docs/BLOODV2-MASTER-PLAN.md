@@ -116,7 +116,7 @@ Aligned with `Route C` (`BLOODV2-VS-POLYCC-ARCHITECTURE-AND-DYNAMIC-INTEROP-PLAN
 | `BV2-ENT-10` | Add live host-compiler verification for `zig`, `wgsl` (`naga`/`tint` active `requires` guard), and `wat` (`wasm-validate` + `wasmtime`) | Track B1→B2 | planned |
 | `BV2-ENT-11` | Extend `profiles/editions-v1.json` with `-Werror`, `c2y`, `c++26`, `rust 2027`, Python `mypy --strict`, TS `tsc --strict`, Go `staticcheck`, C# `-warnaserror` | Edition Drift | planned |
 | `BV2-ENT-12` | Run `polycc_exp.py` + `bench_polycc_exp.py` parity across all 20 sample modules with live `ftlc` binary on Windows & Linux (`>= 2×` win gate) | Route C Phase 2/3 | planned |
-| `BV2-ENT-13` | Add `HistoryTest/` SHA-256 chain `verify` CI workflow check on every PR (`append-only` enforcement) | Enterprise QA | planned |
+| `BV2-ENT-13` | Add `HistoryTest/` SHA-256 chain `verify` CI workflow check on every PR (`append-only` enforcement) | Enterprise QA | done (`history-test-verify.yml`) |
 | `BV2-ENT-14` | Continuous coverage-guided fuzzing (`atheris`/`libFuzzer`/`cargo-fuzz`, `>= 10M` executions on `bv2parse`/`bv2emit`, 0 crashes/hangs) | Enterprise QA | planned |
 | `BV2-ENT-15` | Hermetic two-build SHA-256 bit-identity reproducibility gate across Linux & Windows | Release Eng | planned |
 | `BV2-ENT-16` | SLSA Level 3 provenance attestation + SPDX 3.0 / CycloneDX SBOM + license-gate CI workflow | Supply Chain | planned |
