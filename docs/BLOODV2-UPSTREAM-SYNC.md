@@ -1,7 +1,7 @@
 # Syncing Upstreams (`upstream-blood` & `upstream-ftlc`)
 
 ```bash
-# One-time setup after cloning Shatoshinakamoto/BloodV2:
+# One-time setup after cloning Shatoshinakamoto/nexus-blood (formerly BloodV2):
 git remote add upstream-blood https://github.com/anomalyco/blood.git
 git remote add upstream-ftlc https://github.com/rysana-os/ftlc.git
 

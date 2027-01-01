@@ -1,0 +1,27 @@
+{
+  "ok": false,
+  "schema": "bloodv2.corpus-wave2.v1",
+  "llm_agent_credit": "Antigravity (Google DeepMind) \u2014 Gemini session",
+  "total_repos": 656,
+  "distinct_primary_ecosystems": 127,
+  "groups_core": 88,
+  "groups_ge5": 69,
+  "specialized_langs": 16,
+  "targets_live_pass": 17,
+  "targets_syntax_only": 3,
+  "targets_fail": 0,
+  "showcase_pass": 11,
+  "showcase_total": 12,
+  "scan_wall_ms": 13669.6,
+  "target_matrix_ms": 5964.6,
+  "opaque_triggers": {
+    "go_cgo_possible_native_bridge": 37,
+    "rust_build_rs_implicit_inputs": 28,
+    "gradle_imperative_config": 25,
+    "zig_comptime_build_script": 21,
+    "rust_proc_macro_opaque": 6,
+    "kernel_kbuild_freestanding": 6,
+    "hdl_global_macro_header": 4,
+    "go_cgo_opaque_c_dep": 3
+  }
+}

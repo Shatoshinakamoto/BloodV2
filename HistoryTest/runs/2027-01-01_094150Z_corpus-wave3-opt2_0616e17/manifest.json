@@ -1,0 +1,36 @@
+{
+  "area": "corpus-wave3-opt2",
+  "branch_or_pr": "dev",
+  "commit": "0616e17",
+  "date_utc": "2027-01-01T09:41:50.087986+00:00",
+  "duration_s": 0.102,
+  "exit_code": 2,
+  "files": {
+    "RUN.md": {
+      "bytes": 771,
+      "sha256": "efaf38a4d39f92c67d315ef0c2d0f3d4d8e68101070715ec04d07eacb7b7c79f"
+    },
+    "command.txt": {
+      "bytes": 194,
+      "sha256": "4bd149a5123300969c8105b8a1e9a8f4a4d2e25ea2ab2bfccd6a2cff8ad73ad7"
+    },
+    "environment.md": {
+      "bytes": 143,
+      "sha256": "146d4c5b0d78f7e5115e29268a263c5780e262fc7440658b01c9bc23a457b071"
+    },
+    "logs/output.log": {
+      "bytes": 211,
+      "sha256": "3f23b760f31aee04dd18fb2cf2dd66a3b41f42223d111d0e2304dc2a7eea4054"
+    },
+    "results/summary.txt": {
+      "bytes": 212,
+      "sha256": "359b4c359bdfc74df01a213c1c8522661629ea8f1fd6046822071bb4a00b15d8"
+    }
+  },
+  "machine": "user-pc-windows",
+  "previous_manifest_sha256": "d45a0ef6190f1703ad85d832db7190688055418c6e98f740838db77cc6cf48c4",
+  "previous_run_id": "2027-01-01_093958Z_corpus-wave3-opt_0616e17",
+  "run_id": "2027-01-01_094150Z_corpus-wave3-opt2_0616e17",
+  "schema": "nexus.history-test.manifest.v1",
+  "verdict": "fail"
+}

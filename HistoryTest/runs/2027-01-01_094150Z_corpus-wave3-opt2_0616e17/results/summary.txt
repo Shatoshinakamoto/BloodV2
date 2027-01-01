@@ -1,0 +1,7 @@
+verdict: fail
+exit_code: 2
+duration_s: 0.102
+passed: 
+failed: 
+skipped: 
+summary: os.scandir+O(1) maps+zero-subprocess .git meta+scandir license+parallel 6w 20-target+skip Win system32 bash stub across 656 repos

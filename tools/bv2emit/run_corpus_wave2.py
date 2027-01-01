@@ -150,8 +150,18 @@ def _group_of(name: str) -> str:
 
 def _find_tool(*names: str) -> str | None:
     for n in names:
+        if os.name == "nt" and n in ("bash", "sh"):
+            # Skip System32/WindowsApps WSL launcher stubs on Windows; they break Win paths.
+            for base in (r"C:\Program Files\Git\bin", r"C:\Program Files\Git\usr\bin", r"C:\msys64\usr\bin"):
+                cand = Path(base) / f"{n}.exe"
+                if cand.is_file():
+                    return str(cand)
         hit = shutil.which(n)
         if hit:
+            if os.name == "nt" and n in ("bash", "sh"):
+                low = hit.lower()
+                if "\\windows\\system32\\bash.exe" in low or "\\windowsapps\\bash.exe" in low:
+                    continue
             return hit
         if os.name == "nt":
             for base in (r"C:\msys64\usr\bin", r"C:\msys64\mingw64\bin"):
@@ -172,38 +182,115 @@ def _git_field(repo: Path, args: list[str]) -> str:
     return p.stdout.strip() if p.returncode == 0 else "unknown"
 
 
+def _read_git_meta(repo: Path) -> tuple[str, str]:
+    """Read (origin_url, short_12_sha) directly from .git/ with zero subprocesses."""
+    git_dir = repo / ".git"
+    if not git_dir.is_dir():
+        return (
+            _git_field(repo, ["remote", "get-url", "origin"]),
+            _git_field(repo, ["rev-parse", "--short=12", "HEAD"]),
+        )
+    origin = ""
+    cfg = git_dir / "config"
+    if cfg.is_file():
+        try:
+            in_origin = False
+            for raw in cfg.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = raw.strip()
+                if not line or line.startswith(("#", ";")):
+                    continue
+                if line.startswith("["):
+                    in_origin = line.lower() == '[remote "origin"]'
+                    continue
+                if in_origin and line.startswith("url") and "=" in line:
+                    k, v = line.split("=", 1)
+                    if k.strip().lower() == "url":
+                        origin = v.strip()
+                        break
+        except OSError:
+            pass
+    commit = ""
+    head_file = git_dir / "HEAD"
+    if head_file.is_file():
+        try:
+            head = head_file.read_text(encoding="utf-8", errors="ignore").strip()
+            if head.startswith("ref:"):
+                ref = head[4:].strip()
+                ref_path = git_dir / ref
+                if ref_path.is_file():
+                    sha = ref_path.read_text(encoding="utf-8", errors="ignore").strip()
+                    if len(sha) >= 12:
+                        commit = sha[:12]
+                if not commit:
+                    packed = git_dir / "packed-refs"
+                    if packed.is_file():
+                        for raw in packed.read_text(encoding="utf-8", errors="ignore").splitlines():
+                            if raw.startswith(("#", "^")):
+                                continue
+                            parts = raw.split()
+                            if len(parts) == 2 and parts[1] == ref and len(parts[0]) >= 12:
+                                commit = parts[0][:12]
+                                break
+            elif len(head) >= 12:
+                commit = head[:12]
+        except OSError:
+            pass
+    if not origin:
+        origin = _git_field(repo, ["remote", "get-url", "origin"])
+    if not commit:
+        commit = _git_field(repo, ["rev-parse", "--short=12", "HEAD"])
+    return origin, commit
+
+
+_LICENSE_CANDIDATES = ("LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING", "LICENCE", "LICENSE.MIT", "LICENSE-MIT", "LICENSE-APACHE", "UNLICENSE", "COPYING.LESSER")
+
+
 def _license_info(repo: Path) -> dict[str, Any]:
-    for cand in ("LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING", "LICENCE", "LICENSE.MIT", "LICENSE-MIT", "LICENSE-APACHE", "UNLICENSE", "COPYING.LESSER"):
-        p = repo / cand
-        if p.is_file() and not p.is_symlink():
-            raw = p.read_bytes()
-            text = raw[:3000].decode("utf-8", errors="ignore").lower()
-            hint = "unknown"
-            if "apache license" in text and "version 2.0" in text:
-                hint = "Apache-2.0"
-            elif "gnu affero general public" in text:
-                hint = "AGPL"
-            elif "gnu lesser general public" in text:
-                hint = "LGPL"
-            elif "gnu general public license" in text:
-                hint = "GPL"
-            elif "mozilla public license" in text:
-                hint = "MPL-2.0"
-            elif "boost software license" in text:
-                hint = "BSL-1.0"
-            elif "eclipse public license" in text:
-                hint = "EPL"
-            elif "isc license" in text or "permission to use, copy, modify, and/or distribute" in text:
-                hint = "ISC"
-            elif "mit license" in text or "permission is hereby granted, free of charge" in text:
-                hint = "MIT"
-            elif "provided 'as-is'" in text or "zlib/libpng" in text:
-                hint = "Zlib"
-            elif "redistribution and use in source and binary forms" in text:
-                hint = "BSD"
-            elif "unlicense" in text or "public domain" in text:
-                hint = "Unlicense/PD"
-            return {"file": cand, "sha256": hashlib.sha256(raw).hexdigest(), "hint": hint}
+    entries: dict[str, os.DirEntry[str]] = {}
+    try:
+        with os.scandir(repo) as it:
+            for e in it:
+                entries[e.name] = e
+    except OSError:
+        return {"file": None, "sha256": None, "hint": "none_at_root"}
+    for cand in _LICENSE_CANDIDATES:
+        e = entries.get(cand)
+        if e is None:
+            continue
+        try:
+            if not e.is_file(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        p = Path(e.path)
+        raw = p.read_bytes()
+        text = raw[:3000].decode("utf-8", errors="ignore").lower()
+        hint = "unknown"
+        if "apache license" in text and "version 2.0" in text:
+            hint = "Apache-2.0"
+        elif "gnu affero general public" in text:
+            hint = "AGPL"
+        elif "gnu lesser general public" in text:
+            hint = "LGPL"
+        elif "gnu general public license" in text:
+            hint = "GPL"
+        elif "mozilla public license" in text:
+            hint = "MPL-2.0"
+        elif "boost software license" in text:
+            hint = "BSL-1.0"
+        elif "eclipse public license" in text:
+            hint = "EPL"
+        elif "isc license" in text or "permission to use, copy, modify, and/or distribute" in text:
+            hint = "ISC"
+        elif "mit license" in text or "permission is hereby granted, free of charge" in text:
+            hint = "MIT"
+        elif "provided 'as-is'" in text or "zlib/libpng" in text:
+            hint = "Zlib"
+        elif "redistribution and use in source and binary forms" in text:
+            hint = "BSD"
+        elif "unlicense" in text or "public domain" in text:
+            hint = "Unlicense/PD"
+        return {"file": cand, "sha256": hashlib.sha256(raw).hexdigest(), "hint": hint}
     return {"file": None, "sha256": None, "hint": "none_at_root"}
 
 
@@ -431,11 +518,12 @@ def _scan_one_repo(rdir: Path) -> dict[str, Any]:
     plat = "windows" if os.name == "nt" else sys.platform
     ws = workspace_setup.detect_workspace(rdir, target_os=plat)
     ws_ms = round((time.perf_counter() - t_ws) * 1000.0, 2)
+    origin, commit = _read_git_meta(rdir)
     return {
         "dir": rdir.name,
         "group": _group_of(rdir.name),
-        "origin": _git_field(rdir, ["remote", "get-url", "origin"]),
-        "commit": _git_field(rdir, ["rev-parse", "--short=12", "HEAD"]),
+        "origin": origin,
+        "commit": commit,
         "license": _license_info(rdir),
         "ws_ms": ws_ms,
         "primary": ws["primary_ecosystems"],
@@ -541,11 +629,12 @@ def run_wave2(corpus_dir: Path, summary_md: Path, citations_md: Path) -> dict[st
     neg_doc = json.loads(json.dumps(ir_doc))
     neg_doc["entry"] = {"function": "remaining_budget", "args": [10, 20]}
 
-    # 1. 20-target bv2emit matrix
+    # 1. 20-target bv2emit matrix (parallel across independent compiler subprocesses)
     t_mat = time.perf_counter()
-    targets: dict[str, dict[str, Any]] = {}
-    for lang in bv2emit.LANGS:
-        targets[lang] = _verify_bv2_target(lang, ir_doc, neg_doc)
+    target_workers = max(2, min(6, os.cpu_count() or 4))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=target_workers) as ex:
+        futs = {lang: ex.submit(_verify_bv2_target, lang, ir_doc, neg_doc) for lang in bv2emit.LANGS}
+        targets: dict[str, dict[str, Any]] = {lang: futs[lang].result() for lang in bv2emit.LANGS}
     mat_ms = round((time.perf_counter() - t_mat) * 1000.0, 1)
 
     # 2. Scan ALL cloned repos in parallel (read-only)

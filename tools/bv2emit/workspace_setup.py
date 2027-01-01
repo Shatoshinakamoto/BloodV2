@@ -226,6 +226,23 @@ ECOSYSTEM_CHECK_PLAN: dict[str, tuple[str, str]] = {
 }
 
 
+def _build_marker_maps() -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
+    exact: dict[str, list[str]] = {}
+    by_ext: dict[str, list[str]] = {}
+    for eco, markers in ECOSYSTEM_MARKERS.items():
+        for m in markers:
+            target = by_ext if m.startswith(".") else exact
+            target.setdefault(m, []).append(eco)
+    return (
+        {k: tuple(v) for k, v in exact.items()},
+        {k: tuple(v) for k, v in by_ext.items()},
+    )
+
+
+EXACT_MARKER_MAP, EXT_ECO_MARKER_MAP = _build_marker_maps()
+CONFIG_FORMAT_EXTS = frozenset((".toml", ".yaml", ".yml", ".json", ".xml", ".ini", ".csv", ".tsv", ".md"))
+
+
 def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[str, Any]:
     root = repo_dir.resolve()
     if not root.is_dir() or repo_dir.is_symlink():
@@ -233,11 +250,14 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
 
     plat = (target_os or ("windows" if os.name == "nt" else sys.platform)).lower()
     is_win = plat.startswith("win")
+    root_name_low = root.name.lower()
+    plc_hint = ("plc" in root_name_low) or ("beremiz" in root_name_low)
 
     ecosystems: set[str] = set()
     primary_ecosystems: set[str] = set()
     config_formats: set[str] = set()
     configs_found: list[str] = []
+    configs_seen: set[str] = set()
     opaque_triggers: set[str] = set()
     env_state: dict[str, bool] = {
         "node_modules_present": (root / "node_modules").is_dir(),
@@ -255,70 +275,89 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
     truncated = False
     saw_v_ext = False
 
-    for cur, dirs, files in os.walk(root, followlinks=False):
-        cur_p = Path(cur)
-        rel_depth = len(cur_p.relative_to(root).parts)
-        if rel_depth >= MAX_DEPTH:
-            dirs[:] = []
-        else:
-            dirs[:] = [d for d in sorted(dirs) if d not in SKIP_DIRS and not (cur_p / d).is_symlink()]
-        for fname in sorted(files):
+    # Iterative os.scandir() stack walk: reuses cached WIN32_FIND_DATA / d_type (zero extra stat syscalls).
+    stack: list[tuple[str, str, int, bool]] = [(str(root), "", 0, False)]
+    while stack and not truncated:
+        cur_str, rel_prefix, depth, dir_in_contrib = stack.pop()
+        sub_dirs: list[tuple[str, str, int, bool]] = []
+        file_entries: list[tuple[str, str]] = []
+        try:
+            with os.scandir(cur_str) as it:
+                for ent in it:
+                    name = ent.name
+                    if ent.is_symlink():
+                        continue
+                    if ent.is_dir(follow_symlinks=False):
+                        if depth < MAX_DEPTH and name not in SKIP_DIRS:
+                            child_rel = f"{rel_prefix}{name}/" if rel_prefix else f"{name}/"
+                            sub_dirs.append((ent.path, child_rel, depth + 1, dir_in_contrib or name.lower() == "contrib"))
+                    else:
+                        file_entries.append((name, ent.path))
+        except OSError:
+            continue
+        if sub_dirs:
+            sub_dirs.sort(key=lambda t: t[0], reverse=True)
+            stack.extend(sub_dirs)
+        file_entries.sort(key=lambda t: t[0])
+
+        for fname, fpath_str in file_entries:
             scanned += 1
             if scanned > MAX_WALK_ENTRIES:
                 truncated = True
                 break
-            fpath = cur_p / fname
-            if fpath.is_symlink():
-                continue
-            rel = fpath.relative_to(root).as_posix()
-            in_contrib = "/contrib/" in f"/{rel.lower()}"
-            low = fname.lower()
-            ext = fpath.suffix.lower()
+            rel = f"{rel_prefix}{fname}" if rel_prefix else fname
+            dot = fname.rfind(".")
+            ext = fname[dot:].lower() if dot > 0 else ""
 
-            if ext in (".toml", ".yaml", ".yml", ".json", ".xml", ".ini", ".csv", ".tsv", ".md"):
-                config_formats.add(ext.lstrip("."))
-            if ext in EXT_MARKERS:
-                mapped = EXT_MARKERS[ext]
+            if ext in CONFIG_FORMAT_EXTS:
+                config_formats.add(ext[1:])
+            mapped = EXT_MARKERS.get(ext)
+            if mapped is not None:
                 if mapped == "hdl_or_v":
                     saw_v_ext = True
                 elif mapped == "smalltalk_or_plc":
-                    eco_m = "iec61131_st" if "plc" in root.name.lower() or "beremiz" in root.name.lower() else "smalltalk"
+                    eco_m = "iec61131_st" if plc_hint else "smalltalk"
                     ecosystems.add(eco_m)
-                    if not in_contrib:
+                    if not dir_in_contrib:
                         primary_ecosystems.add(eco_m)
                 else:
                     ecosystems.add(mapped)
-                    if not in_contrib:
+                    if not dir_in_contrib:
                         primary_ecosystems.add(mapped)
                 ext_counts[ext] = ext_counts.get(ext, 0) + 1
 
-            for eco, markers in ECOSYSTEM_MARKERS.items():
-                if fname in markers or (ext and ext in markers):
+            hit_exact = EXACT_MARKER_MAP.get(fname)
+            hit_ext = EXT_ECO_MARKER_MAP.get(ext) if ext else None
+            if hit_exact is not None or hit_ext is not None:
+                hits = (hit_exact or ()) + (hit_ext or ())
+                for eco in hits:
                     if eco == "brightscript" and fname == "manifest":
                         if "brightscript" not in ecosystems and content_probes < MAX_CONTENT_PROBES:
                             content_probes += 1
                             try:
-                                head = fpath.read_text(encoding="utf-8", errors="ignore")[:512]
+                                with open(fpath_str, "r", encoding="utf-8", errors="ignore") as fh:
+                                    head = fh.read(512)
                                 if "bs_const" in head or "ui_resolutions" in head:
                                     ecosystems.add("brightscript")
-                                    if not in_contrib:
+                                    if not dir_in_contrib:
                                         primary_ecosystems.add("brightscript")
                             except OSError:
                                 pass
                         continue
                     ecosystems.add(eco)
-                    if not in_contrib:
+                    if not dir_in_contrib:
                         primary_ecosystems.add(eco)
-                    if len(configs_found) < 96 and rel not in configs_found:
+                    if len(configs_found) < 96 and rel not in configs_seen:
+                        configs_seen.add(rel)
                         configs_found.append(rel)
 
             if fname == "build.rs":
                 opaque_triggers.add("rust_build_rs_implicit_inputs")
             elif fname in ("build.gradle", "build.gradle.kts"):
                 opaque_triggers.add("gradle_imperative_config")
-            elif low.endswith(".tsbuildinfo"):
+            elif ext == ".tsbuildinfo":
                 opaque_triggers.add("tsbuildinfo_branch_desync")
-            elif low.endswith(".svh"):
+            elif ext == ".svh":
                 opaque_triggers.add("hdl_global_macro_header")
             elif fname in ("Kbuild", "Kconfig"):
                 opaque_triggers.add("kernel_kbuild_freestanding")
@@ -327,7 +366,7 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
             elif ext == ".go" and "go_cgo_opaque_c_dep" not in opaque_triggers and content_probes < MAX_CONTENT_PROBES:
                 content_probes += 1
                 try:
-                    with fpath.open("r", encoding="utf-8", errors="ignore") as fh:
+                    with open(fpath_str, "r", encoding="utf-8", errors="ignore") as fh:
                         head = fh.read(2048)
                     if "#cgo" in head or 'import "C"' in head:
                         opaque_triggers.add("go_cgo_opaque_c_dep")
@@ -336,7 +375,7 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
             elif ext == ".rs" and "rust_proc_macro_opaque" not in opaque_triggers and content_probes < MAX_CONTENT_PROBES:
                 content_probes += 1
                 try:
-                    with fpath.open("r", encoding="utf-8", errors="ignore") as fh:
+                    with open(fpath_str, "r", encoding="utf-8", errors="ignore") as fh:
                         head = fh.read(2048)
                     if "#[proc_macro" in head:
                         opaque_triggers.add("rust_proc_macro_opaque")

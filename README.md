@@ -11,7 +11,7 @@
 </div>
 
 > [!IMPORTANT]
-> **Fork, License & Trademark Notice:** `BloodV2` (`Shatoshinakamoto/BloodV2`, **MIT**) is an independent public fork of [`anomalyco/blood`](https://github.com/anomalyco/blood) (MIT, Copyright (c) 2026 Anomaly). It tracks `upstream-blood` (`dev`) and reads [`rysana-os/ftlc`](https://github.com/rysana-os/ftlc) / [`Shatoshinakamoto/nexus-polycc`](https://github.com/Shatoshinakamoto/nexus-polycc) as a **separate sibling dev-check compiler** (respecting Rysana, Inc.'s trademark on `"FTLC"`). **Status:** `0` targets are production-certified yet; today's working toolchain lives in zero-dependency Python stdlib modules under [`tools/bv2emit/`](tools/bv2emit/).
+> **Fork, License & Trademark Notice:** `nexus-blood` (`Shatoshinakamoto/nexus-blood`, formerly `BloodV2`, **MIT**) is an independent public fork of [`anomalyco/blood`](https://github.com/anomalyco/blood) (MIT, Copyright (c) 2026 Anomaly). It tracks `upstream-blood` (`dev`) and reads [`rysana-os/ftlc`](https://github.com/rysana-os/ftlc) / [`Shatoshinakamoto/nexus-polycc`](https://github.com/Shatoshinakamoto/nexus-polycc) as a **separate sibling dev-check compiler** (respecting Rysana, Inc.'s trademark on `"FTLC"`). **Wire schema note:** `bloodv2.*` schema IDs (`bloodv2.ir.v1`, `bloodv2.nexus-workspace.v3`, `bloodv2.shadow-workspace.v1`, `bloodv2.foreign-surface.v1`) remain immutable to preserve SHA-256-chained `HistoryTest/` integrity. **Status:** `0` targets are production-certified yet; today's working toolchain lives in zero-dependency Python stdlib modules under [`tools/bv2emit/`](tools/bv2emit/).
 
 ---
 
@@ -47,7 +47,7 @@ Developers and coding LLMs lose hours to two recurring friction points:
 Prerequisites: **Python 3.10+** (zero `pip` packages needed!). Optional native compilers (`clang`/`gcc`/`rustc`/`go`/`node`/`javac`/`dotnet`/`sqlite3`/`glslangValidator`/`llvm-as`/`as`/`pwsh`/`bash`/`gawk`) unlock live parity verification for each target.
 
 ```sh
-git clone https://github.com/Shatoshinakamoto/BloodV2.git
+git clone https://github.com/Shatoshinakamoto/nexus-blood.git
 cd BloodV2
 
 # 1. Auto-detect ANY existing project & generate safe zero-exec starter configs
