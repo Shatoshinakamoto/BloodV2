@@ -112,15 +112,15 @@ Aligned with `Route C` (`BLOODV2-VS-POLYCC-ARCHITECTURE-AND-DYNAMIC-INTEROP-PLAN
 | `BV2-ENT-06` | Add Linux `weston --backend=headless` / `Xvfb` + `AT-SPI`, Windows VDD + `UIA` `Invoke()`, and macOS secondary-user `AX` backends | Route C Wave 6b-d | planned |
 | `BV2-ENT-07` | Add opt-in `Tier 3` sandboxed runtime shape-probe (`CCR-6` Bubblewrap/Podman/AppContainer, `default: off`, `net.none`, 2 s/256 MiB cap) | Route C Phase 5 | planned |
 | `BV2-ENT-08` | Add `Tier 5` lazy content-addressed runtime cache (`uv`/`pnpm`/`mise`/OCI/WASI) with disk cap, uncompressed local NVMe CAS & TBW accounting | Route C Phase 5 | planned |
-| `BV2-ENT-09` | Expand `BV2-IR v2` spec: explicit overflow semantics (`CWE-190`), structs, arrays, strings, bounded loops, `Option`/`Result`, and `foreign` `Opaque` nodes | Core IR | planned |
+| `BV2-ENT-09` | Expand `BV2-IR v2` spec: explicit overflow semantics (`CWE-190`), structs, arrays, strings, bounded loops, `Option`/`Result`, and `foreign` `Opaque` nodes | Core IR | done (`bv2ir_v2.py`) |
 | `BV2-ENT-10` | Add live host-compiler verification for `zig`, `wgsl` (`naga`/`tint` active `requires` guard), and `wat` (`wasm-validate` + `wasmtime`) | Track B1→B2 | planned |
-| `BV2-ENT-11` | Extend `profiles/editions-v1.json` with `-Werror`, `c2y`, `c++26`, `rust 2027`, Python `mypy --strict`, TS `tsc --strict`, Go `staticcheck`, C# `-warnaserror` | Edition Drift | planned |
+| `BV2-ENT-11` | Extend `profiles/editions-v1.json` with `-Werror`, `c2y`, `c++26`, `rust 2027`, Python `mypy --strict`, TS `tsc --strict`, Go `staticcheck`, C# `-warnaserror` | Edition Drift | done (`repro_gate.py`) |
 | `BV2-ENT-12` | Run `polycc_exp.py` + `bench_polycc_exp.py` parity across all 20 sample modules with live `ftlc` binary on Windows & Linux (`>= 2×` win gate) | Route C Phase 2/3 | planned |
 | `BV2-ENT-13` | Add `HistoryTest/` SHA-256 chain `verify` CI workflow check on every PR (`append-only` enforcement) | Enterprise QA | done (`history-test-verify.yml`) |
 | `BV2-ENT-14` | Continuous coverage-guided fuzzing (`atheris`/`libFuzzer`/`cargo-fuzz`, `>= 10M` executions on `bv2parse`/`bv2emit`, 0 crashes/hangs) | Enterprise QA | planned |
-| `BV2-ENT-15` | Hermetic two-build SHA-256 bit-identity reproducibility gate across Linux & Windows | Release Eng | planned |
+| `BV2-ENT-15` | Hermetic two-build SHA-256 bit-identity reproducibility gate across Linux & Windows | Release Eng | done (`repro_gate.py`) |
 | `BV2-ENT-16` | SLSA Level 3 provenance attestation + SPDX 3.0 / CycloneDX SBOM + license-gate CI workflow | Supply Chain | planned |
 | `BV2-ENT-17` | OS/kernel Track A QEMU + OVMF/Renode boot harness verifying `c_freestanding` and `rust_nostd` emitted artifacts inside `CCR-6` sandbox | Track A / HW | planned |
 | `BV2-ENT-18` | Extend `foreign_extract.py` beyond `npm`/`pypi` to `crates.io` (`rustdoc JSON`), Go (`go doc -json`), C/C++ (`libclang`), `.NET` XML, and `.wit` | Route C Phase 5 | partial (static 7-ecosystem extractor shipped in `foreign_extract.py`: `npm`/`pypi`/`crates`/`go`/`c_abi`/`nuget` XXE-safe XML/`.wit`; live `rustdoc`/`libclang` optional) |
 | `BV2-ENT-19` | Add generated-adapter hash stamp (`@generated sha256:<ir-hash>`) and CI drift guard preventing `BV2-IR` ↔ native glue drift (`R4`) | Route C R4 | done (`adapter_stamp.py`) |
-| `BV2-ENT-20` | Measure & record `BloodV2` compiler RSS, cold/warm build times, and Wasm size/speed duel in `HistoryTest/` (`HWOPT` `[UNMEASURED]` gap) | Benchmark / HW | planned |
+| `BV2-ENT-20` | Measure & record `BloodV2` compiler RSS, cold/warm build times, and Wasm size/speed duel in `HistoryTest/` (`HWOPT` `[UNMEASURED]` gap) | Benchmark / HW | done (`bench_footprint.py`) |

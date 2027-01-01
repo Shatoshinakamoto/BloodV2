@@ -1,0 +1,7 @@
+verdict: pass
+exit_code: 0
+duration_s: 0.338
+passed: 2
+failed: 0
+skipped: 0
+summary: Audited upstream-blood/dev; implemented bv2ir_v2, repro_gate, and bench_footprint.
