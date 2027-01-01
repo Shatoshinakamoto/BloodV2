@@ -44,7 +44,9 @@ import bv2emit  # noqa: E402
 import bv2parse  # noqa: E402
 
 MAX_EVAL_DEPTH = 32
+I32_MAX = (1 << 31) - 1
 SAFE_INT_LIMIT = 1 << 52
+I64_MAX = (1 << 63) - 1
 LINE_NUM_RE = re.compile(r"(?:line\s+(\d+)|:(\d+)(?::\d+)?)")
 COMMENT_PREFIX = {
     "c": "//", "c_freestanding": "//", "cpp": "//", "rust": "//", "rust_nostd": "//",
@@ -75,7 +77,15 @@ def _eval_expr(expr: dict[str, Any], env: dict[str, int], trace: list[dict[str, 
             res = lhs - rhs
         else:
             res = lhs * rhs
-        trace.append({"op": kind, "lhs": lhs, "rhs": rhs, "result": res, "overflow_i53": abs(res) > SAFE_INT_LIMIT})
+        trace.append({
+            "op": kind,
+            "lhs": lhs,
+            "rhs": rhs,
+            "result": res,
+            "overflow_i32": res > I32_MAX or res < -(1 << 31),
+            "overflow_i53": abs(res) > SAFE_INT_LIMIT,
+            "overflow_i64": res > I64_MAX or res < -(1 << 63),
+        })
         return res
     raise ValueError(f"unsupported expr kind: {kind!r}")
 
@@ -153,10 +163,18 @@ def trace_ir(ir_doc: dict[str, Any], fn_name: str | None = None, args: list[int]
 
     ret = _eval_expr(fn["body"], env, expr_trace)
     for step in expr_trace:
-        if step["overflow_i53"]:
-            overflow_warnings.append(f"{step['op']}({step['lhs']}, {step['rhs']})={step['result']} exceeds safe i53")
-    if abs(ret) > SAFE_INT_LIMIT:
-        overflow_warnings.append(f"return value {ret} exceeds safe i53 range (CWE-190)")
+        if step["overflow_i64"]:
+            overflow_warnings.append(f"i64:{step['op']}({step['lhs']}, {step['rhs']})={step['result']} exceeds signed i64 (C/C++ UB risk, CWE-190)")
+        elif step["overflow_i53"]:
+            overflow_warnings.append(f"i53:{step['op']}({step['lhs']}, {step['rhs']})={step['result']} exceeds safe JS i53 precision")
+        elif step["overflow_i32"]:
+            overflow_warnings.append(f"i32:{step['op']}({step['lhs']}, {step['rhs']})={step['result']} exceeds signed i32 (JVM/C#/GLSL wrap risk)")
+    if ret > I64_MAX or ret < -(1 << 63):
+        overflow_warnings.append(f"i64:return value {ret} exceeds signed i64 range (CWE-190)")
+    elif abs(ret) > SAFE_INT_LIMIT:
+        overflow_warnings.append(f"i53:return value {ret} exceeds safe JS i53 range (CWE-190)")
+    elif ret > I32_MAX or ret < -(1 << 31):
+        overflow_warnings.append(f"i32:return value {ret} exceeds signed i32 range (wrap risk)")
 
     return {
         "schema": "bloodv2.stack-trace.v1",
@@ -283,6 +301,41 @@ def _run_native_parity(lang: str, pos_doc: dict[str, Any], neg_doc: dict[str, An
             f.write_text(neg_src, encoding="utf-8", newline="\n")
             subprocess.run([cc, "-std=c2x", str(f), "-o", str(exe)], capture_output=True, text=True, timeout=30, check=False)
             p_neg = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, check=False)
+        elif lang == "cpp":
+            cxx = shutil.which("clang++") or shutil.which("g++")
+            if not cxx:
+                return {"lang": lang, "status": "skipped_no_runtime", "stamp_ok": stamp_ok}
+            f, exe = d / "m.cpp", d / exe_name
+            f.write_text(pos_src, encoding="utf-8", newline="\n")
+            c1 = subprocess.run([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(f), "-o", str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            if c1.returncode != 0:
+                return {"lang": lang, "status": "fail", "stamp_ok": stamp_ok, "diagnostic": map_native_diagnostic(c1.stderr, smap)}
+            p_ok = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, check=False)
+            f.write_text(neg_src, encoding="utf-8", newline="\n")
+            subprocess.run([cxx, "-std=c++20", str(f), "-o", str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            p_neg = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, check=False)
+        elif lang == "rust":
+            rc = shutil.which("rustc")
+            if not rc:
+                return {"lang": lang, "status": "skipped_no_runtime", "stamp_ok": stamp_ok}
+            f, exe = d / "m.rs", d / exe_name
+            f.write_text(pos_src, encoding="utf-8", newline="\n")
+            c1 = subprocess.run([rc, "--edition=2024", "-D", "warnings", str(f), "-o", str(exe)], capture_output=True, text=True, timeout=45, check=False)
+            if c1.returncode != 0:
+                return {"lang": lang, "status": "fail", "stamp_ok": stamp_ok, "diagnostic": map_native_diagnostic(c1.stderr, smap)}
+            p_ok = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, check=False)
+            f.write_text(neg_src, encoding="utf-8", newline="\n")
+            subprocess.run([rc, "--edition=2024", str(f), "-o", str(exe)], capture_output=True, text=True, timeout=45, check=False)
+            p_neg = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, check=False)
+        elif lang == "go":
+            go = shutil.which("go")
+            if not go:
+                return {"lang": lang, "status": "skipped_no_runtime", "stamp_ok": stamp_ok}
+            f = d / "m.go"
+            f.write_text(pos_src, encoding="utf-8", newline="\n")
+            p_ok = subprocess.run([go, "run", str(f)], capture_output=True, text=True, timeout=60, check=False)
+            f.write_text(neg_src, encoding="utf-8", newline="\n")
+            p_neg = subprocess.run([go, "run", str(f)], capture_output=True, text=True, timeout=60, check=False)
         else:
             return {"lang": lang, "status": "syntax_emitted_only", "stamp_ok": stamp_ok}
 

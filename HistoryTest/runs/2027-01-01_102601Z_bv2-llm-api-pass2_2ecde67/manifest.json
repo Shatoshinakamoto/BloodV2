@@ -1,0 +1,36 @@
+{
+  "area": "bv2-llm-api-pass2",
+  "branch_or_pr": "dev",
+  "commit": "2ecde67",
+  "date_utc": "2027-01-01T10:26:01.360044+00:00",
+  "duration_s": 106.625,
+  "exit_code": 0,
+  "files": {
+    "RUN.md": {
+      "bytes": 782,
+      "sha256": "3d7ddf7780e256e144c291fec6b11204c982df582917388f2c7206c233b643c6"
+    },
+    "command.txt": {
+      "bytes": 75,
+      "sha256": "fbbb1db851a1e4466e6e25f3725a41575cb20d745c01c3a89f41ed4d74229f31"
+    },
+    "environment.md": {
+      "bytes": 143,
+      "sha256": "146d4c5b0d78f7e5115e29268a263c5780e262fc7440658b01c9bc23a457b071"
+    },
+    "logs/output.log": {
+      "bytes": 212,
+      "sha256": "c1e4e7969312a54a9ada912fdedf821ba908d6f75662818d0f6c56b704045878"
+    },
+    "results/summary.txt": {
+      "bytes": 217,
+      "sha256": "8e318e40ec9f388d1f6c305812fa49f1043c9ba5afe0f708704d2993379a33ea"
+    }
+  },
+  "machine": "user-pc-windows",
+  "previous_manifest_sha256": "9c93d5b87cbb5af92df26beeb5ebb46bc085ebc3f600f0e87e21d12e253457ab",
+  "previous_run_id": "2027-01-01_094158Z_corpus-wave3-opt3_0616e17",
+  "run_id": "2027-01-01_102601Z_bv2-llm-api-pass2_2ecde67",
+  "schema": "nexus.history-test.manifest.v1",
+  "verdict": "pass"
+}

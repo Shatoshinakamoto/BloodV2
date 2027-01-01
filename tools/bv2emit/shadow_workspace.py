@@ -64,6 +64,32 @@ def _sha256_bytes(data: bytes) -> str:
 
 
 def _git_head(repo: Path) -> str:
+    """Read short 12-char commit SHA directly from .git/HEAD (zero subprocesses)."""
+    git_dir = repo / ".git"
+    if git_dir.is_dir():
+        head_file = git_dir / "HEAD"
+        if head_file.is_file():
+            try:
+                head = head_file.read_text(encoding="utf-8", errors="ignore").strip()
+                if head.startswith("ref:"):
+                    ref = head[4:].strip()
+                    ref_path = git_dir / ref
+                    if ref_path.is_file():
+                        sha = ref_path.read_text(encoding="utf-8", errors="ignore").strip()
+                        if len(sha) >= 12:
+                            return sha[:12]
+                    packed = git_dir / "packed-refs"
+                    if packed.is_file():
+                        for raw in packed.read_text(encoding="utf-8", errors="ignore").splitlines():
+                            if raw.startswith(("#", "^")):
+                                continue
+                            parts = raw.split()
+                            if len(parts) == 2 and parts[1] == ref and len(parts[0]) >= 12:
+                                return parts[0][:12]
+                elif len(head) >= 12:
+                    return head[:12]
+            except OSError:
+                pass
     p = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True, check=False, timeout=10)
     return p.stdout.strip() if p.returncode == 0 else "non_git"
 

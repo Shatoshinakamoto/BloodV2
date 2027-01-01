@@ -1,0 +1,7 @@
+verdict: pass
+exit_code: 0
+duration_s: 106.625
+passed: 48
+failed: 0
+skipped: 0
+summary: Verifies bv2_llm_api, arena.ai sandbox-only mode, SARIF lint, GUI a11y diff, i32/i53/i64 overflow checks & 6-target debug parity

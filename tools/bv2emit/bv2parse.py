@@ -344,6 +344,8 @@ class _Parser:
 
 def parse_bv2(source: str) -> dict[str, Any]:
     """Parse `.bv2` source text into a validated BV2-IR v1 dictionary."""
+    # Strip optional Windows UTF-8 BOM (e.g. PowerShell 5.1 / Notepad saves).
+    source = source.removeprefix("\ufeff")
     parser = _Parser(_tokenize(source))
     return parser.parse_module()
 
