@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from foreign_extract import extract_foreign_surface_static
+from foreign_extract import extract_c_header_signatures, extract_foreign_surface_static
 
 
 class ForeignExtractTests(unittest.TestCase):
@@ -90,6 +90,109 @@ class ForeignExtractTests(unittest.TestCase):
             (bad / "evil.xml").write_text('<!DOCTYPE x [<!ENTITY a "b">]><doc/>', encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "CWE-611"):
                 extract_foreign_surface_static("nuget", "Evil", "0.0.1", bad)
+
+    def test_c_cpp_header_signature_parser_fallback(self) -> None:
+        header = """
+        #ifndef DEMO_API_H
+        #define DEMO_API_H
+        #define DEMO_EXPORT __attribute__((visibility("default")))
+
+        /* Fake prototype inside block comment:
+           int should_not_appear(int x); */
+        // int also_commented(void);
+
+        typedef struct {
+            int x;
+            int y;
+        } Point2D;
+
+        struct Handle;
+        typedef int (*callback_t)(int code, void *ctx);
+
+        #ifdef __cplusplus
+        extern "C" {
+        #endif
+
+        int init_ctx(int flags);
+        const char *format_msg(
+            const char *fmt,
+            ...
+        );
+        static inline int add_pair(int a, int b) {
+            return a + b;
+        }
+
+        #ifdef __cplusplus
+        }
+        #endif
+
+        namespace demo {
+            class Widget {
+            public:
+                int hidden_method(int x);
+            };
+            int compute_scale(int value, int factor = 2) noexcept;
+        }
+        #endif
+        """
+        desc = extract_c_header_signatures(header, "demo-c-abi", "1.2.0")
+        self.assertEqual(desc["ecosystem"], "c_abi")
+        self.assertEqual(desc["extraction_tier"], 2)
+        self.assertEqual(desc["trust_tier"], "inferred")
+        self.assertIn("foreign.unverified", desc["needs"])
+
+        by_name = {s["name"]: s for s in desc["symbols"]}
+        self.assertNotIn("should_not_appear", by_name)
+        self.assertNotIn("also_commented", by_name)
+        self.assertNotIn("callback_t", by_name)
+        self.assertNotIn("hidden_method", by_name)
+
+        self.assertEqual(by_name["Point2D"]["kind"], "struct")
+        self.assertEqual(by_name["Handle"]["kind"], "struct")
+        self.assertEqual(by_name["Widget"]["kind"], "class")
+
+        init_fn = by_name["init_ctx"]
+        self.assertEqual(init_fn["kind"], "fn")
+        self.assertEqual(init_fn["return_type"], "int")
+        self.assertEqual(init_fn["params"], ["int flags"])
+        self.assertEqual(init_fn["arity"], 1)
+        self.assertFalse(init_fn["variadic"])
+        self.assertEqual(init_fn["linkage"], "C")
+
+        fmt_fn = by_name["format_msg"]
+        self.assertEqual(fmt_fn["return_type"], "const char *")
+        self.assertEqual(fmt_fn["params"], ["const char *fmt"])
+        self.assertEqual(fmt_fn["arity"], 1)
+        self.assertTrue(fmt_fn["variadic"])
+        self.assertEqual(fmt_fn["linkage"], "C")
+
+        add_fn = by_name["add_pair"]
+        self.assertEqual(add_fn["arity"], 2)
+        self.assertEqual(add_fn["return_type"], "int")
+
+        scale_fn = by_name["compute_scale"]
+        self.assertEqual(scale_fn["params"], ["int value", "int factor"])
+        self.assertEqual(scale_fn["arity"], 2)
+        self.assertEqual(scale_fn["linkage"], "C/C++")
+
+        # Empty / comment-only header falls back cleanly to Tier 4 opaque.
+        empty = extract_c_header_signatures("/* nothing exported */\n#define X 1\n", "empty-h", "0.0.1")
+        self.assertEqual(empty["extraction_tier"], 4)
+        self.assertEqual(empty["trust_tier"], "opaque_unverified")
+
+        # Size cap enforced (CWE-400).
+        with self.assertRaisesRegex(ValueError, "bytes cap"):
+            extract_c_header_signatures(" " * (512 * 1024 + 1), "huge-h", "0.0.1")
+
+        # `.hxx` header discovered via extract_foreign_surface_static.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / "api.hxx").write_text("extern \"C\" void reset_state(void);\n", encoding="utf-8")
+            hxx = extract_foreign_surface_static("c_abi", "demo-hxx", "0.1.0", p)
+            self.assertEqual(hxx["extraction_tier"], 2)
+            self.assertEqual(hxx["symbols"][0]["name"], "reset_state")
+            self.assertEqual(hxx["symbols"][0]["arity"], 0)
+            self.assertEqual(hxx["symbols"][0]["linkage"], "C")
 
 
 if __name__ == "__main__":
