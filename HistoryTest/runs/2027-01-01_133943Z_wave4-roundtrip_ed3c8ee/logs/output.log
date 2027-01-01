@@ -1,0 +1,9 @@
+
+test_all_60plus_targets_emit_multifunction_and_verify_stamp (tools.bv2emit.test_wave4_roundtrip.TestWave4Unified.test_all_60plus_targets_emit_multifunction_and_verify_stamp) ... ok
+test_industry_extra_count (tools.bv2emit.test_wave4_roundtrip.TestWave4Unified.test_industry_extra_count) ... ok
+test_workspace_setup_license_mit_and_recommended_tier0 (tools.bv2emit.test_wave4_roundtrip.TestWave4Unified.test_workspace_setup_license_mit_and_recommended_tier0) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.028s
+
+OK
