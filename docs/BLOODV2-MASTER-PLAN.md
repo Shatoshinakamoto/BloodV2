@@ -121,6 +121,6 @@ Aligned with `Route C` (`BLOODV2-VS-POLYCC-ARCHITECTURE-AND-DYNAMIC-INTEROP-PLAN
 | `BV2-ENT-15` | Hermetic two-build SHA-256 bit-identity reproducibility gate across Linux & Windows | Release Eng | planned |
 | `BV2-ENT-16` | SLSA Level 3 provenance attestation + SPDX 3.0 / CycloneDX SBOM + license-gate CI workflow | Supply Chain | planned |
 | `BV2-ENT-17` | OS/kernel Track A QEMU + OVMF/Renode boot harness verifying `c_freestanding` and `rust_nostd` emitted artifacts inside `CCR-6` sandbox | Track A / HW | planned |
-| `BV2-ENT-18` | Extend `foreign_extract.py` beyond `npm`/`pypi` to `crates.io` (`rustdoc JSON`), Go (`go doc -json`), C/C++ (`libclang`), `.NET` XML, and `.wit` | Route C Phase 5 | planned |
+| `BV2-ENT-18` | Extend `foreign_extract.py` beyond `npm`/`pypi` to `crates.io` (`rustdoc JSON`), Go (`go doc -json`), C/C++ (`libclang`), `.NET` XML, and `.wit` | Route C Phase 5 | partial (static 7-ecosystem extractor shipped in `foreign_extract.py`: `npm`/`pypi`/`crates`/`go`/`c_abi`/`nuget` XXE-safe XML/`.wit`; live `rustdoc`/`libclang` optional) |
 | `BV2-ENT-19` | Add generated-adapter hash stamp (`@generated sha256:<ir-hash>`) and CI drift guard preventing `BV2-IR` ↔ native glue drift (`R4`) | Route C R4 | done (`adapter_stamp.py`) |
 | `BV2-ENT-20` | Measure & record `BloodV2` compiler RSS, cold/warm build times, and Wasm size/speed duel in `HistoryTest/` (`HWOPT` `[UNMEASURED]` gap) | Benchmark / HW | planned |

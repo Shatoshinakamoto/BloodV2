@@ -120,14 +120,14 @@ EXT_MARKERS: dict[str, str] = {
     ".lean": "lean4",
     ".idr": "idris2",
     ".agda": "agda",
-    ".lisp": "common_lisp", ".lsp": "common_lisp", ".asd": "common_lisp",
+    ".lisp": "common_lisp", ".lsp": "common_lisp", ".asd": "common_lisp", ".el": "emacs_lisp",
     ".scm": "scheme", ".sld": "scheme",
     ".rkt": "racket",
     ".pro": "prolog",
     ".sql": "sql",
     ".graphql": "graphql", ".gql": "graphql",
     ".proto": "protobuf",
-    ".sol": "solidity",
+    ".sol": "solidity", ".move": "move",
     ".cu": "cuda", ".cuh": "cuda",
     ".glsl": "shaders", ".vert": "shaders", ".frag": "shaders", ".comp": "shaders",
     ".wgsl": "wgsl", ".hlsl": "hlsl", ".fx": "hlsl",
@@ -189,6 +189,8 @@ ECOSYSTEM_CHECK_PLAN: dict[str, tuple[str, str]] = {
     "idris2": ("idris2 --check <file>", "idris2 --test-pkg"),
     "agda": ("agda --safe <file>", "agda --typecheck"),
     "common_lisp": ("sbcl --non-interactive --eval \"(compile-file ...)\"", "asdf:test-system"),
+    "emacs_lisp": ("emacs --batch -f batch-byte-compile <file.el>", "ert-run-tests-batch-and-exit"),
+    "move": ("aptos move compile  # or sui move build", "aptos move test / sui move test"),
     "scheme": ("chibi-scheme / guile compile check", "SRFI test runner"),
     "racket": ("raco make <file>", "raco test ."),
     "prolog": ("swipl -g halt -t 'consult(\"<file>\")'", "swipl run_tests"),
@@ -242,6 +244,7 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
     is_win = plat.startswith("win")
 
     ecosystems: set[str] = set()
+    primary_ecosystems: set[str] = set()
     configs_found: list[str] = []
     opaque_triggers: set[str] = set()
     env_state: dict[str, bool] = {
@@ -283,6 +286,8 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
                     saw_v_ext = True
                 else:
                     ecosystems.add(mapped)
+                    if "/contrib/" not in f"/{rel.lower()}":
+                        primary_ecosystems.add(mapped)
                 ext_counts[ext] = ext_counts.get(ext, 0) + 1
 
             for eco, markers in ECOSYSTEM_MARKERS.items():
@@ -298,6 +303,8 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
                                 pass
                         continue
                     ecosystems.add(eco)
+                    if "/contrib/" not in f"/{rel.lower()}":
+                        primary_ecosystems.add(eco)
                     if len(configs_found) < 96 and rel not in configs_found:
                         configs_found.append(rel)
 
@@ -383,6 +390,8 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
         "project_name": root.name,
         "target_os": plat,
         "ecosystems": sorted(ecosystems),
+        "primary_ecosystems": sorted(primary_ecosystems),
+        "contrib_ecosystems": sorted(ecosystems - primary_ecosystems),
         "configs_found": configs_found[:96],
         "extension_counts": dict(sorted(ext_counts.items())),
         "env_state": env_state,
