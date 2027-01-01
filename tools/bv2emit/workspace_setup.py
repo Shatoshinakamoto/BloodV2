@@ -22,7 +22,7 @@ import os
 import re
 import stat
 import sys
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
 
 MAX_WALK_ENTRIES = 4096
@@ -263,10 +263,14 @@ def normalize_drive_root(raw: str | Path) -> str:
     return text
 
 
-def safe_join_path(base: str | Path, *parts: str) -> Path:
+def safe_join_path(base: str | Path, *parts: str) -> Path | PurePath:
     """Join relative segments onto `base` without Windows bare drive-prefix collapse (#14329, CWE-22)."""
     base_str = normalize_drive_root(base)
-    out = Path(base_str)
+    out: Path | PurePath = (
+        PureWindowsPath(base_str)
+        if _DRIVE_PREFIX_RE.match(base_str) and os.name != "nt"
+        else Path(base_str)
+    )
     for part in parts:
         if not isinstance(part, str) or not part:
             raise ValueError(f"unsafe empty path part: {part!r} (CWE-22)")

@@ -224,6 +224,14 @@ class TestBv2IrV2AndWizard(unittest.TestCase):
         self.assertEqual(str(joined), "C:\\work\\app.py")
         joined_a = workspace_setup.safe_join_path("A:", "repo")
         self.assertEqual(str(joined_a), "A:\\repo")
+        with mock.patch("workspace_setup.os.name", "posix"):
+            self.assertEqual(
+                str(workspace_setup.safe_join_path("C:", "work", "app.py")),
+                "C:\\work\\app.py",
+            )
+        self.assertTrue(
+            str(workspace_setup.safe_join_path("repo", "app.py")).endswith("app.py")
+        )
         for bad_part in ("C:", "A:", "C:secret.py", "C:\\abs.py", "../esc.py", "/root"):
             with self.assertRaises(ValueError, msg=bad_part):
                 workspace_setup.safe_join_path("C:", bad_part)
