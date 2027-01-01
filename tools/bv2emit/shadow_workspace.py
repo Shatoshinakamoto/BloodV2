@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""BloodV2 Dedicated Conversion Workspace Manager (`shadow-workspace`).
+
+Lets developers & LLMs keep a dedicated `.bv2` conversion folder space alongside
+any existing project — iterating rapidly in BloodV2 with built-in debugging and
+auto-auditing (`bv2_debug.py`), then exporting stamped release-ready files back
+into the original project's language and directory structure without disrupting
+public releases!
+
+Layout of `<workspace_dir>/`:
+  bv2.workspace.json       — manifest (source repo, commit, target lang, hashes, export map)
+  src_bv2/*.bv2            — LLM-editable BloodV2 source modules
+  generated/*              — emitted native code with `@generated sha256:<ir-hash>` stamps
+  exports/*                — release-ready staged tree mirroring original repo layout
+  exports/release-diff.patch — unified diff before touching source repo
+  config/*                 — zero-execution `workspace_setup.py` v3 starter bundle
+  traces/audit.jsonl       — append-only structured debug/audit history
+
+Security controls:
+  - Never modifies `source_repo` unless `--apply-to-source` is explicitly passed.
+  - Refuses symlinks & path escapes outside workspace/source roots (CWE-22, CWE-59).
+  - Refuses silent overwrite if an exported target file was hand-edited (drift guard, `R4`).
+"""
+from __future__ import annotations
+
+import argparse
+import difflib
+import hashlib
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import adapter_stamp  # noqa: E402
+import bv2_debug  # noqa: E402
+import bv2emit  # noqa: E402
+import bv2parse  # noqa: E402
+import workspace_setup  # noqa: E402
+
+MANIFEST_NAME = "bv2.workspace.json"
+DEFAULT_STARTER_BV2 = """\
+module nexus_guard;
+#[profile(hosted)]
+fn remaining_budget(cap: i64, used: i64) -> i64 needs [] fails [] requires(used >= 0) requires(cap >= used) { cap - used }
+entry remaining_budget(100, 58);
+"""
+LANG_EXT = {
+    "c": "c", "c_freestanding": "c", "cpp": "cpp", "rust": "rs", "rust_nostd": "rs",
+    "go": "go", "ts": "ts", "python": "py", "java": "java", "csharp": "cs",
+    "sql": "sql", "powershell": "ps1", "sh": "sh", "awk": "awk", "glsl": "comp",
+    "llvm_ir": "ll", "x86_64_asm": "s", "zig": "zig", "wgsl": "wgsl", "wat": "wat",
+}
+COMMENT_PREFIX = bv2_debug.COMMENT_PREFIX
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _git_head(repo: Path) -> str:
+    p = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True, check=False, timeout=10)
+    return p.stdout.strip() if p.returncode == 0 else "non_git"
+
+
+def _safe_child(root: Path, rel: str) -> Path:
+    if not rel or rel.startswith("/") or rel.startswith("\\") or ".." in Path(rel).parts:
+        raise ValueError(f"unsafe relative path: {rel!r} (CWE-22)")
+    resolved_root = root.resolve()
+    cand = (resolved_root / rel).resolve()
+    if not cand.is_relative_to(resolved_root):
+        raise ValueError(f"path escapes root: {rel!r} (CWE-22)")
+    if cand.exists() and cand.is_symlink():
+        raise ValueError(f"refusing symlink: {rel!r} (CWE-59)")
+    return cand
+
+
+def init_workspace(source_repo: Path, workspace_dir: Path, *, target_lang: str, target_os: str | None = None) -> dict[str, Any]:
+    """Create a dedicated non-destructive conversion workspace mirroring `source_repo`."""
+    if target_lang not in bv2emit.LANGS:
+        raise ValueError(f"unsupported target_lang: {target_lang!r}")
+    src = source_repo.resolve()
+    if not src.is_dir() or source_repo.is_symlink():
+        raise ValueError("source_repo must be a non-symlink directory")
+    if workspace_dir.exists() and workspace_dir.is_symlink():
+        raise ValueError("workspace_dir must not be a symlink")
+
+    ws_root = workspace_dir.resolve()
+    for sub in ("src_bv2", "generated", "exports", "config", "traces"):
+        (ws_root / sub).mkdir(parents=True, exist_ok=True)
+
+    detected = workspace_setup.detect_workspace(src, target_os=target_os)
+    bundle_files = workspace_setup.emit_starter_bundle(detected, ws_root / "config")
+
+    starter_name = "nexus_guard.bv2"
+    starter_path = ws_root / "src_bv2" / starter_name
+    if not starter_path.exists():
+        starter_path.write_text(DEFAULT_STARTER_BV2, encoding="utf-8", newline="\n")
+
+    ext = LANG_EXT[target_lang]
+    manifest = {
+        "schema": "bloodv2.shadow-workspace.v1",
+        "source_repo": str(src),
+        "source_commit": _git_head(src),
+        "target_lang": target_lang,
+        "primary_ecosystems": detected["primary_ecosystems"],
+        "config_bundle_files": bundle_files,
+        "opaque_cache_triggers": detected["opaque_cache_triggers"],
+        "export_map": {starter_name: f"nexus_generated/nexus_guard.{ext}"},
+        "last_export_sha256": {},
+    }
+    (ws_root / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return manifest
+
+
+def _load_manifest(ws_root: Path) -> dict[str, Any]:
+    mpath = ws_root / MANIFEST_NAME
+    if not mpath.is_file():
+        raise ValueError(f"missing {MANIFEST_NAME} in {ws_root}")
+    doc = json.loads(mpath.read_text(encoding="utf-8"))
+    if doc.get("schema") != "bloodv2.shadow-workspace.v1":
+        raise ValueError("invalid shadow-workspace schema")
+    return doc
+
+
+def check_status(workspace_dir: Path) -> dict[str, Any]:
+    """Check source-repo commit drift & hand-edit drift on exported native files."""
+    ws_root = workspace_dir.resolve()
+    manifest = _load_manifest(ws_root)
+    src = Path(manifest["source_repo"])
+    cur_head = _git_head(src) if src.is_dir() else "missing"
+    drifted_exports: list[str] = []
+    for rel_out, recorded_sha in manifest.get("last_export_sha256", {}).items():
+        if not src.is_dir():
+            continue
+        target = _safe_child(src, rel_out)
+        if target.is_file() and _sha256_bytes(target.read_bytes()) != recorded_sha:
+            drifted_exports.append(rel_out)
+    return {
+        "ok": cur_head == manifest["source_commit"] and not drifted_exports,
+        "source_commit_pinned": manifest["source_commit"],
+        "source_commit_current": cur_head,
+        "source_repo_moved": cur_head != manifest["source_commit"],
+        "hand_edited_exports": drifted_exports,
+        "target_lang": manifest["target_lang"],
+        "bv2_modules": sorted(manifest["export_map"].keys()),
+    }
+
+
+def build_and_export(workspace_dir: Path, *, apply_to_source: bool = False, run_native_audit: bool = True) -> dict[str, Any]:
+    """Audit `.bv2` modules, emit `@generated` native outputs, stage release diff, and optionally apply."""
+    ws_root = workspace_dir.resolve()
+    manifest = _load_manifest(ws_root)
+    target_lang = manifest["target_lang"]
+    src_repo = Path(manifest["source_repo"])
+    prefix = COMMENT_PREFIX[target_lang]
+    t0 = time.perf_counter()
+
+    diffs: list[str] = []
+    audits: list[dict[str, Any]] = []
+    staged: list[dict[str, Any]] = []
+    applied: list[str] = []
+    new_hashes: dict[str, str] = dict(manifest.get("last_export_sha256", {}))
+
+    for bv2_rel, out_rel in sorted(manifest["export_map"].items()):
+        bv2_path = _safe_child(ws_root / "src_bv2", bv2_rel)
+        bv2_text = bv2_path.read_text(encoding="utf-8")
+        audit = bv2_debug.auto_audit(bv2_text, target_langs=[target_lang], run_native=run_native_audit)
+        audits.append({"module": bv2_rel, "verdict": audit["verdict"], "cases_run": audit["cases_run"], "security_findings": audit["security_findings"]})
+        if audit["verdict"] != "pass":
+            raise ValueError(f"auto-audit failed for {bv2_rel}: {audit}")
+
+        ir_doc = bv2parse.parse_bv2(bv2_text)
+        emitted = bv2emit.emit(ir_doc, target_lang)
+        stamped = adapter_stamp.stamp_adapter(emitted, ir_doc, comment_prefix=prefix)
+        verify = adapter_stamp.verify_adapter_stamp(stamped, ir_doc)
+        if not verify["ok"]:
+            raise ValueError(f"stamp verification failed for {bv2_rel}")
+
+        gen_path = _safe_child(ws_root / "generated", Path(out_rel).name)
+        gen_path.write_text(stamped, encoding="utf-8", newline="\n")
+        exp_path = _safe_child(ws_root / "exports", out_rel)
+        exp_path.parent.mkdir(parents=True, exist_ok=True)
+        exp_path.write_text(stamped, encoding="utf-8", newline="\n")
+
+        orig_target = _safe_child(src_repo, out_rel) if src_repo.is_dir() else None
+        old_lines = orig_target.read_text(encoding="utf-8").splitlines() if (orig_target and orig_target.is_file()) else []
+        diffs.extend(difflib.unified_diff(old_lines, stamped.splitlines(), fromfile=f"a/{out_rel}", tofile=f"b/{out_rel}", lineterm=""))
+        out_sha = _sha256_bytes(stamped.encode("utf-8"))
+        staged.append({"bv2": bv2_rel, "export": out_rel, "sha256": out_sha, "ir_sha256": verify["expected"]})
+
+        if apply_to_source:
+            if not src_repo.is_dir():
+                raise ValueError("source_repo does not exist for --apply-to-source")
+            assert orig_target is not None
+            prev_sha = manifest.get("last_export_sha256", {}).get(out_rel)
+            if orig_target.is_file() and prev_sha and _sha256_bytes(orig_target.read_bytes()) != prev_sha:
+                raise ValueError(f"refusing overwrite: {out_rel} was hand-edited in source_repo (R4 drift guard)")
+            orig_target.parent.mkdir(parents=True, exist_ok=True)
+            orig_target.write_text(stamped, encoding="utf-8", newline="\n")
+            new_hashes[out_rel] = out_sha
+            applied.append(out_rel)
+
+    patch_path = ws_root / "exports" / "release-diff.patch"
+    patch_path.write_text("\n".join(diffs) + ("\n" if diffs else ""), encoding="utf-8", newline="\n")
+
+    if apply_to_source:
+        manifest["last_export_sha256"] = new_hashes
+        (ws_root / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+    report = {
+        "schema": "bloodv2.shadow-export.v1",
+        "ok": True,
+        "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "target_lang": target_lang,
+        "applied_to_source": apply_to_source,
+        "staged": staged,
+        "applied": applied,
+        "audits": audits,
+        "release_diff_patch": str(patch_path),
+    }
+    with (ws_root / "traces" / "audit.jsonl").open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(report) + "\n")
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="BloodV2 dedicated conversion workspace manager")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_init = sub.add_parser("init", help="Create a non-destructive dedicated .bv2 conversion workspace")
+    p_init.add_argument("source_repo", type=Path)
+    p_init.add_argument("workspace_dir", type=Path)
+    p_init.add_argument("--lang", required=True, choices=bv2emit.LANGS)
+
+    p_st = sub.add_parser("status", help="Detect source-repo commit drift & hand-edited export drift")
+    p_st.add_argument("workspace_dir", type=Path)
+
+    p_ex = sub.add_parser("export", help="Auto-audit, emit stamped release files & release-diff.patch")
+    p_ex.add_argument("workspace_dir", type=Path)
+    p_ex.add_argument("--apply-to-source", action="store_true")
+    p_ex.add_argument("--no-native-audit", action="store_true")
+
+    args = ap.parse_args(argv)
+    if args.cmd == "init":
+        print(json.dumps(init_workspace(args.source_repo, args.workspace_dir, target_lang=args.lang), indent=2))
+    elif args.cmd == "status":
+        print(json.dumps(check_status(args.workspace_dir), indent=2))
+    else:
+        print(json.dumps(build_and_export(args.workspace_dir, apply_to_source=args.apply_to_source, run_native_audit=not args.no_native_audit), indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

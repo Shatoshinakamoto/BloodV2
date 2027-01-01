@@ -1,0 +1,7 @@
+verdict: pass
+exit_code: 0
+duration_s: 90.532
+passed: 44
+failed: 0
+skipped: 0
+summary: Verified deterministic IR frame tracer, native->.bv2 stack mapper, auto-audit parity (python/ts/c), shadow workspace diff/drift guard, and CWE-22 traversal refusal

@@ -96,6 +96,7 @@ EXPLICIT_GROUP = {
     "pub-nu-scripts": "nushell", "pub-nix-templates": "nix", "pub-tf-s3": "hcl_terraform",
     "pub-awesome-compose": "docker_iac", "pub-ninja": "build", "pub-meson": "build",
     "pub-bazel-examples": "build", "pub-wasm-testsuite": "wasm_wat",
+    "ntfs-fail-gleam-wisp": "gleam", "ntfs-fail-fth-stm8ef": "forth",
 }
 
 PREFIX_GROUP = {
