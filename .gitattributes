@@ -20,3 +20,4 @@
 editors/tree-sitter/src/parser.c linguist-generated
 editors/tree-sitter/src/*.json linguist-generated
 editors/tree-sitter/src/tree_sitter/* linguist-generated
+HistoryTest/** text eol=lf
