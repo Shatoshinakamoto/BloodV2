@@ -3,3 +3,4 @@ run_id,date_utc,area,commit,branch_or_pr,machine,verdict,passed,failed,skipped,s
 2027-01-01_064937Z_route-c-bench_38adf4e,2027-01-01T06:49:37.527332+00:00,route-c-bench,38adf4e,dev,user-pc-windows,pass,,,,"Host Win11 cold/warm compile-to-object baseline (clang, gcc, ftlc status)"
 2027-01-01_064938Z_route-c-extra_38adf4e,2027-01-01T06:49:38.341163+00:00,route-c-extra,38adf4e,dev,user-pc-windows,fail,0,0,0,"Phase 2 parity, Phase 5a static extractor + poison canary, Phase 6a CCR-1/5 harness"
 2027-01-01_064946Z_route-c-extra_38adf4e,2027-01-01T06:49:46.316576+00:00,route-c-extra,38adf4e,dev,user-pc-windows,pass,7,0,0,"Phase 2 parity, Phase 5a static extractor + poison canary, Phase 6a CCR-1/5 harness"
+2027-01-01_075234Z_bv2-ent19_3d3aa7a,2027-01-01T07:52:34.432828+00:00,bv2-ent19,3d3aa7a,dev,user-pc-windows,pass,3,0,0,Generated adapter @generated sha256 drift guard across comment styles

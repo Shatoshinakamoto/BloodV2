@@ -1,0 +1,36 @@
+{
+  "area": "bv2-ent19",
+  "branch_or_pr": "dev",
+  "commit": "3d3aa7a",
+  "date_utc": "2027-01-01T07:52:34.432828+00:00",
+  "duration_s": 0.081,
+  "exit_code": 0,
+  "files": {
+    "RUN.md": {
+      "bytes": 655,
+      "sha256": "5c4b4e12bf0a818efeed03ca829cf62e9079925ea1964f3fcef2e472a4d2f504"
+    },
+    "command.txt": {
+      "bytes": 74,
+      "sha256": "e4ce68a7649a51183320b30e602ed187a78ebabe1542587c77f69f9916440b74"
+    },
+    "environment.md": {
+      "bytes": 143,
+      "sha256": "146d4c5b0d78f7e5115e29268a263c5780e262fc7440658b01c9bc23a457b071"
+    },
+    "logs/output.log": {
+      "bytes": 490,
+      "sha256": "9af5c3287b515c196b968382ea2bb1336a0eeb345d07fd3de4dfa10d557e773d"
+    },
+    "results/summary.txt": {
+      "bytes": 162,
+      "sha256": "205276fbc0ac0019e247e5fe5cccb4f3a486bfec4307e93db597419457e5bf59"
+    }
+  },
+  "machine": "user-pc-windows",
+  "previous_manifest_sha256": "87adfbfa35f4c1e31744bd04aa836554312d74e987b86dad568b673287af1685",
+  "previous_run_id": "2027-01-01_064946Z_route-c-extra_38adf4e",
+  "run_id": "2027-01-01_075234Z_bv2-ent19_3d3aa7a",
+  "schema": "nexus.history-test.manifest.v1",
+  "verdict": "pass"
+}
