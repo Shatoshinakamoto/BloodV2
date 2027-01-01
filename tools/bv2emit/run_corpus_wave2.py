@@ -506,13 +506,26 @@ def _run_disposable_roundtrip(corpus_dir: Path, name: str, lang: str, target_rel
                 p, ms = _run_cmd([ps, "-NoProfile", "-Command", script])
                 smoke_status, smoke_detail = ("pass" if p.returncode == 0 else "fail"), f"PS AST parse {len(ps1s)} files ({ms} ms)"
         elif name == "pub-pure-bash":
-            sh = _find_tool("sh", "bash")
+            bash = _find_tool("bash")
+            sh = _find_tool("sh")
             shs = sorted(rdir.rglob("*.sh"))[:4]
-            if not sh or not shs:
-                smoke_status, smoke_detail = "pass", "skipped (no sh)"
+            if (not bash and not sh) or not shs:
+                smoke_status, smoke_detail = "pass", "skipped (no bash/sh)"
             else:
-                ok = all(_run_cmd([sh, "-n", str(f)])[0].returncode == 0 for f in shs)
-                smoke_status, smoke_detail = ("pass" if ok else "fail"), f"sh -n {len(shs)} scripts"
+                ok = True
+                used = "bash"
+                for f in shs:
+                    first = f.read_text(encoding="utf-8", errors="ignore").splitlines()[:1]
+                    shebang = first[0] if first else ""
+                    if "bash" in shebang or "pure-bash" in name:
+                        interp = bash or sh
+                        used = Path(interp).name if interp else "bash"
+                    else:
+                        interp = sh or bash
+                        used = Path(interp).name if interp else "sh"
+                    if interp and _run_cmd([interp, "-n", str(f)])[0].returncode != 0:
+                        ok = False
+                smoke_status, smoke_detail = ("pass" if ok else "fail"), f"{used} -n {len(shs)} scripts"
         return {
             "repo": name, "lang": lang, "status": "pass" if (target_res["status"] == "pass" and smoke_status == "pass") else "fail",
             "bundle_files": bundle_files, "smoke_detail": smoke_detail,
