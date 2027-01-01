@@ -51,10 +51,21 @@ fn remaining_budget(cap: i64, used: i64) -> i64 needs [] fails [] requires(used 
 entry remaining_budget(100, 58);
 """
 LANG_EXT = {
-    "c": "c", "c_freestanding": "c", "cpp": "cpp", "rust": "rs", "rust_nostd": "rs",
-    "go": "go", "ts": "ts", "python": "py", "java": "java", "csharp": "cs",
-    "sql": "sql", "powershell": "ps1", "sh": "sh", "awk": "awk", "glsl": "comp",
-    "llvm_ir": "ll", "x86_64_asm": "s", "zig": "zig", "wgsl": "wgsl", "wat": "wat",
+    "c": "c", "c_freestanding": "c", "cpp": "cpp", "cpp17": "cpp", "cpp23": "cpp",
+    "rust": "rs", "rust_nostd": "rs", "go": "go", "ts": "ts", "python": "py",
+    "java": "java", "csharp": "cs", "sql": "sql", "powershell": "ps1", "sh": "sh",
+    "awk": "awk", "glsl": "comp", "llvm_ir": "ll", "x86_64_asm": "s",
+    "riscv64_asm": "s", "arm64_asm": "s", "zig": "zig", "wgsl": "wgsl", "wat": "wat",
+    "ocaml": "ml", "haskell": "hs", "elixir": "ex", "fortran90": "f90",
+    "cobol_comp3": "cob", "gdscript": "gd", "ue5_cpp": "hpp",
+    "blueprint_ir_u39": "blueprint.json", "systemverilog": "sv", "verilog": "v", "vhdl": "vhd",
+    "pascal": "pas", "ada": "adb", "kotlin": "kt", "scala": "scala", "groovy": "groovy",
+    "fsharp": "fs", "swift": "swift", "dart": "dart", "objc": "m", "ruby": "rb",
+    "php": "php", "perl": "pl", "lua": "lua", "r_lang": "R", "julia": "jl",
+    "erlang": "erl", "gleam": "gleam", "clojure": "clj", "scheme": "scm",
+    "common_lisp": "lisp", "racket": "rkt", "prolog": "pl", "nim": "nim",
+    "crystal": "cr", "dlang": "d", "odin": "odin", "vlang": "v", "forth": "fth",
+    "solidity": "sol", "hlsl": "hlsl", "openscad": "scad", "brightscript": "brs",
 }
 COMMENT_PREFIX = bv2_debug.COMMENT_PREFIX
 
@@ -108,14 +119,55 @@ def _safe_child(root: Path, rel: str) -> Path:
 
 AUTO_LANG_PRIORITY: tuple[tuple[str, str], ...] = (
     ("kernel", "c_freestanding"),
+    ("gdscript", "gdscript"),
+    ("vhdl", "vhdl"),
+    ("hdl", "systemverilog"),
+    ("fortran", "fortran90"),
+    ("cobol", "cobol_comp3"),
+    ("ada_spark", "ada"),
+    ("pascal", "pascal"),
     ("rust", "rust"),
     ("go", "go"),
     ("js_ts", "ts"),
     ("python", "python"),
     ("c_cpp", "c"),
     ("jvm", "java"),
+    ("kotlin", "kotlin"),
+    ("scala", "scala"),
+    ("groovy", "groovy"),
+    ("fsharp", "fsharp"),
     ("dotnet", "csharp"),
+    ("swift", "swift"),
+    ("dart", "dart"),
+    ("objc", "objc"),
     ("zig", "zig"),
+    ("nim", "nim"),
+    ("crystal", "crystal"),
+    ("dlang", "dlang"),
+    ("odin", "odin"),
+    ("vlang", "vlang"),
+    ("ruby", "ruby"),
+    ("php", "php"),
+    ("perl", "perl"),
+    ("lua", "lua"),
+    ("luau", "lua"),
+    ("r_lang", "r_lang"),
+    ("julia", "julia"),
+    ("elixir", "elixir"),
+    ("erlang", "erlang"),
+    ("gleam", "gleam"),
+    ("haskell", "haskell"),
+    ("ocaml", "ocaml"),
+    ("clojure", "clojure"),
+    ("scheme", "scheme"),
+    ("common_lisp", "common_lisp"),
+    ("racket", "racket"),
+    ("prolog", "prolog"),
+    ("forth", "forth"),
+    ("solidity", "solidity"),
+    ("hlsl", "hlsl"),
+    ("openscad", "openscad"),
+    ("brightscript", "brightscript"),
     ("powershell", "powershell"),
     ("shell", "sh"),
     ("awk", "awk"),
@@ -127,9 +179,32 @@ AUTO_LANG_PRIORITY: tuple[tuple[str, str], ...] = (
     ("asm", "x86_64_asm"),
 )
 
+_REPO_PREFIX_LANG_HINTS: tuple[tuple[str, str], ...] = (
+    ("gd-", "gdscript"), ("vhdl-", "vhdl"), ("hdl-", "systemverilog"),
+    ("f90-", "fortran90"), ("cob-", "cobol_comp3"), ("ada-", "ada"),
+    ("pas-", "pascal"), ("emb-", "c_freestanding"), ("asm-", "x86_64_asm"),
+    ("zig-", "zig"), ("wasm-", "wat"), ("gpu-", "glsl"), ("cad-", "openscad"),
+    ("ue5-", "ue5_cpp"), ("rs-", "rust"), ("go-", "go"), ("py-", "python"),
+    ("ts-", "ts"), ("js-", "ts"), ("cs-", "csharp"), ("fs-", "fsharp"),
+    ("java-", "java"), ("kt-", "kotlin"), ("scala-", "scala"), ("groovy-", "groovy"),
+    ("swift-", "swift"), ("dart-", "dart"), ("objc-", "objc"), ("rb-", "ruby"),
+    ("php-", "php"), ("pl-", "perl"), ("lua-", "lua"), ("luau-", "lua"),
+    ("r-", "r_lang"), ("jl-", "julia"), ("ex-", "elixir"), ("erl-", "erlang"),
+    ("gleam-", "gleam"), ("hs-", "haskell"), ("ml-", "ocaml"), ("clj-", "clojure"),
+    ("scm-", "scheme"), ("lisp-", "common_lisp"), ("rkt-", "racket"), ("pro-", "prolog"),
+    ("nim-", "nim"), ("cr-", "crystal"), ("d-", "dlang"), ("odin-", "odin"),
+    ("v-", "vlang"), ("fth-", "forth"), ("sol-", "solidity"), ("brs-", "brightscript"),
+    ("ps-", "powershell"), ("sh-", "sh"), ("awk-", "awk"), ("sql-", "sql"),
+    ("cpp-", "cpp"), ("c-", "c"),
+)
+
 
 def infer_target_lang(detected: dict[str, Any]) -> str:
-    """Auto-select a `bv2emit` target from `workspace_setup.detect_workspace` output."""
+    """Auto-select a `bv2emit` / Track B2-F / industry target from `workspace_setup.detect_workspace` output."""
+    pname = str(detected.get("project_name", "")).lower()
+    for pfx, lang in _REPO_PREFIX_LANG_HINTS:
+        if pname.startswith(pfx):
+            return lang
     primary = set(detected.get("primary_ecosystems", []))
     ext_counts = detected.get("extension_counts", {})
     if "c_cpp" in primary and any(ext_counts.get(e, 0) > 0 for e in (".cpp", ".cc", ".cxx", ".hpp")):
@@ -138,9 +213,10 @@ def infer_target_lang(detected: dict[str, Any]) -> str:
     for eco, lang in AUTO_LANG_PRIORITY:
         if eco in primary:
             return lang
-    raise ValueError(
-        f"could not auto-infer a bv2emit target from primary_ecosystems={sorted(primary)}; pass --lang explicitly"
-    )
+    # Fallback companion target for config/IaC/markdown/formal-spec-only repos
+    if detected.get("ecosystems"):
+        return "blueprint_ir_u39"
+    return "blueprint_ir_u39"
 
 
 def init_workspace(source_repo: Path, workspace_dir: Path, *, target_lang: str = "auto", target_os: str | None = None) -> dict[str, Any]:
@@ -153,7 +229,7 @@ def init_workspace(source_repo: Path, workspace_dir: Path, *, target_lang: str =
 
     detected = workspace_setup.detect_workspace(src, target_os=target_os)
     resolved_lang = infer_target_lang(detected) if target_lang == "auto" else target_lang
-    if resolved_lang not in bv2emit.LANGS:
+    if resolved_lang not in bv2emit.get_all_langs():
         raise ValueError(f"unsupported target_lang: {resolved_lang!r}")
 
     ws_root = workspace_dir.resolve()
@@ -242,8 +318,12 @@ def build_and_export(workspace_dir: Path, *, apply_to_source: bool = False, run_
             raise ValueError(f"auto-audit failed for {bv2_rel}: {audit}")
 
         ir_doc = bv2parse.parse_bv2(bv2_text)
-        emitted = bv2emit.emit(ir_doc, target_lang)
-        stamped = adapter_stamp.stamp_adapter(emitted, ir_doc, comment_prefix=prefix)
+        emitted = bv2emit.emit_any(ir_doc, target_lang)
+        if prefix == "/*":
+            digest = adapter_stamp.ir_canonical_sha256(ir_doc)
+            stamped = f"      * @generated sha256:{digest} — DO NOT EDIT BY HAND (BV2-ENT-19)\n" + emitted
+        else:
+            stamped = adapter_stamp.stamp_adapter(emitted, ir_doc, comment_prefix=prefix)
         verify = adapter_stamp.verify_adapter_stamp(stamped, ir_doc)
         if not verify["ok"]:
             raise ValueError(f"stamp verification failed for {bv2_rel}")
@@ -302,7 +382,7 @@ def main(argv: list[str] | None = None) -> int:
     p_init = sub.add_parser("init", help="Create a non-destructive dedicated .bv2 conversion workspace")
     p_init.add_argument("source_repo", type=Path)
     p_init.add_argument("workspace_dir", type=Path)
-    p_init.add_argument("--lang", default="auto", choices=("auto", *bv2emit.LANGS))
+    p_init.add_argument("--lang", default="auto", choices=("auto", *bv2emit.get_all_langs()))
 
     p_st = sub.add_parser("status", help="Detect source-repo commit drift & hand-edited export drift")
     p_st.add_argument("workspace_dir", type=Path)

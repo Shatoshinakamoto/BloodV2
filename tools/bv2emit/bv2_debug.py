@@ -49,11 +49,44 @@ SAFE_INT_LIMIT = 1 << 52
 I64_MAX = (1 << 63) - 1
 LINE_NUM_RE = re.compile(r"(?:line\s+(\d+)|:(\d+)(?::\d+)?)")
 COMMENT_PREFIX = {
-    "c": "//", "c_freestanding": "//", "cpp": "//", "rust": "//", "rust_nostd": "//",
-    "go": "//", "ts": "//", "java": "//", "csharp": "//", "zig": "//", "wgsl": "//",
-    "glsl": "//", "python": "#", "powershell": "#", "sh": "#", "awk": "#",
-    "x86_64_asm": "#", "sql": "--", "llvm_ir": ";", "wat": ";;",
+    "c": "//", "c_freestanding": "//", "cpp": "//", "cpp17": "//", "cpp23": "//",
+    "rust": "//", "rust_nostd": "//", "go": "//", "ts": "//", "java": "//",
+    "csharp": "//", "zig": "//", "wgsl": "//", "glsl": "//", "python": "#",
+    "powershell": "#", "sh": "#", "awk": "#", "x86_64_asm": "#", "riscv64_asm": "#",
+    "arm64_asm": "//", "sql": "--", "llvm_ir": ";", "wat": ";;",
+    "ocaml": ";", "haskell": "--", "elixir": "#", "fortran90": "!",
+    "cobol_comp3": "/*", "gdscript": "#", "ue5_cpp": "//",
+    "blueprint_ir_u39": "json", "systemverilog": "//", "verilog": "//", "vhdl": "--",
+    "pascal": "//", "ada": "--", "kotlin": "//", "scala": "//", "groovy": "//",
+    "fsharp": "//", "swift": "//", "dart": "//", "objc": "//", "ruby": "#",
+    "php": "//", "perl": "#", "lua": "--", "r_lang": "#", "julia": "#",
+    "erlang": ";", "gleam": "//", "clojure": ";", "scheme": ";",
+    "common_lisp": ";", "racket": ";", "prolog": ";", "nim": "#",
+    "crystal": "#", "dlang": "//", "odin": "//", "vlang": "//", "forth": "--",
+    "solidity": "//", "hlsl": "//", "openscad": "//", "brightscript": ";",
 }
+
+
+def _find_host_tool(*names: str) -> str | None:
+    for n in names:
+        if os.name == "nt" and n in ("bash", "sh"):
+            for base in (r"C:\Program Files\Git\bin", r"C:\Program Files\Git\usr\bin", r"C:\msys64\usr\bin"):
+                cand = Path(base) / f"{n}.exe"
+                if cand.is_file():
+                    return str(cand)
+        hit = shutil.which(n)
+        if hit:
+            if os.name == "nt" and n in ("bash", "sh"):
+                low = hit.lower()
+                if "\\windows\\system32\\bash.exe" in low or "\\windowsapps\\bash.exe" in low:
+                    continue
+            return hit
+        if os.name == "nt":
+            for base in (r"C:\msys64\usr\bin", r"C:\msys64\mingw64\bin"):
+                cand = Path(base) / (n if n.endswith(".exe") else f"{n}.exe")
+                if cand.is_file():
+                    return str(cand)
+    return None
 
 
 def _eval_expr(expr: dict[str, Any], env: dict[str, int], trace: list[dict[str, Any]], depth: int = 0) -> int:
@@ -265,8 +298,17 @@ def _derive_boundary_cases(ir_doc: dict[str, Any]) -> list[tuple[str, list[int]]
 
 def _run_native_parity(lang: str, pos_doc: dict[str, Any], neg_doc: dict[str, Any], expected_pos: int | None) -> dict[str, Any]:
     prefix = COMMENT_PREFIX[lang]
-    pos_src = adapter_stamp.stamp_adapter(bv2emit.emit(pos_doc, lang), pos_doc, comment_prefix=prefix)
-    neg_src = adapter_stamp.stamp_adapter(bv2emit.emit(neg_doc, lang), neg_doc, comment_prefix=prefix)
+    if prefix == "/*":
+        pos_src = bv2emit.emit_any(pos_doc, lang)
+        neg_src = bv2emit.emit_any(neg_doc, lang)
+        # COBOL fixed-format uses column-7 indicator '*' for comments.
+        digest_pos = adapter_stamp.ir_canonical_sha256(pos_doc)
+        digest_neg = adapter_stamp.ir_canonical_sha256(neg_doc)
+        pos_src = f"      * @generated sha256:{digest_pos} — DO NOT EDIT BY HAND (BV2-ENT-19)\n" + pos_src
+        neg_src = f"      * @generated sha256:{digest_neg} — DO NOT EDIT BY HAND (BV2-ENT-19)\n" + neg_src
+    else:
+        pos_src = adapter_stamp.stamp_adapter(bv2emit.emit_any(pos_doc, lang), pos_doc, comment_prefix=prefix)
+        neg_src = adapter_stamp.stamp_adapter(bv2emit.emit_any(neg_doc, lang), neg_doc, comment_prefix=prefix)
     smap = build_source_map(pos_doc, pos_src, lang)
     stamp_ok = adapter_stamp.verify_adapter_stamp(pos_src, pos_doc)["ok"]
 
@@ -328,7 +370,7 @@ def _run_native_parity(lang: str, pos_doc: dict[str, Any], neg_doc: dict[str, An
             subprocess.run([rc, "--edition=2024", str(f), "-o", str(exe)], capture_output=True, text=True, timeout=45, check=False)
             p_neg = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, check=False)
         elif lang == "go":
-            go = shutil.which("go")
+            go = _find_host_tool("go")
             if not go:
                 return {"lang": lang, "status": "skipped_no_runtime", "stamp_ok": stamp_ok}
             f = d / "m.go"
@@ -336,6 +378,24 @@ def _run_native_parity(lang: str, pos_doc: dict[str, Any], neg_doc: dict[str, An
             p_ok = subprocess.run([go, "run", str(f)], capture_output=True, text=True, timeout=60, check=False)
             f.write_text(neg_src, encoding="utf-8", newline="\n")
             p_neg = subprocess.run([go, "run", str(f)], capture_output=True, text=True, timeout=60, check=False)
+        elif lang == "sh":
+            sh = _find_host_tool("sh", "bash")
+            if not sh:
+                return {"lang": lang, "status": "skipped_no_runtime", "stamp_ok": stamp_ok}
+            f = d / "m.sh"
+            f.write_text(pos_src, encoding="utf-8", newline="\n")
+            p_ok = subprocess.run([sh, str(f)], capture_output=True, text=True, timeout=15, check=False)
+            f.write_text(neg_src, encoding="utf-8", newline="\n")
+            p_neg = subprocess.run([sh, str(f)], capture_output=True, text=True, timeout=15, check=False)
+        elif lang == "awk":
+            awk = _find_host_tool("gawk", "awk")
+            if not awk:
+                return {"lang": lang, "status": "skipped_no_runtime", "stamp_ok": stamp_ok}
+            f = d / "m.awk"
+            f.write_text(pos_src, encoding="utf-8", newline="\n")
+            p_ok = subprocess.run([awk, "-f", str(f)], input="", capture_output=True, text=True, timeout=15, check=False)
+            f.write_text(neg_src, encoding="utf-8", newline="\n")
+            p_neg = subprocess.run([awk, "-f", str(f)], input="", capture_output=True, text=True, timeout=15, check=False)
         else:
             return {"lang": lang, "status": "syntax_emitted_only", "stamp_ok": stamp_ok}
 
@@ -386,8 +446,9 @@ def auto_audit(bv2_text: str, *, target_langs: list[str] | None = None, run_nati
             first_failing_args = list(ir_doc["entry"]["args"])
         neg_doc = json.loads(json.dumps(ir_doc))
         neg_doc["entry"] = {"function": ir_doc["entry"]["function"], "args": first_failing_args}
+        all_langs = bv2emit.get_all_langs()
         for lang in langs:
-            if lang not in bv2emit.LANGS:
+            if lang not in all_langs:
                 raise ValueError(f"unknown target lang: {lang!r}")
             # Only require neg_trapped if we actually found a failing counterexample!
             res = _run_native_parity(lang, ir_doc, neg_doc, entry_expected)

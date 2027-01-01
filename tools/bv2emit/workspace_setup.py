@@ -16,6 +16,7 @@ Security controls:
 from __future__ import annotations
 
 import argparse
+import collections
 import json
 import os
 import sys
@@ -28,7 +29,7 @@ MAX_CONTENT_PROBES = 64
 SKIP_DIRS = {
     ".git", "node_modules", "target", ".venv", "venv", "dist", "build",
     "__pycache__", ".next", ".cache", "zig-cache", "zig-out", "_build",
-    ".lake", ".stack-work", "obj", "bin",
+    ".lake", ".stack-work", "obj", "bin", "HistoryTest",
 }
 
 ECOSYSTEM_MARKERS: dict[str, tuple[str, ...]] = {
@@ -259,6 +260,14 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
     configs_found: list[str] = []
     configs_seen: set[str] = set()
     opaque_triggers: set[str] = set()
+    with os.scandir(root) as root_it:
+        has_license = any(
+            ent.is_file() and (
+                ent.name in ("LICENSE", "LICENCE", "COPYING")
+                or ent.name.upper().startswith(("LICENSE-", "LICENSE.", "LICENCE-", "LICENCE.", "COPYING-", "COPYING."))
+            )
+            for ent in root_it
+        )
     env_state: dict[str, bool] = {
         "node_modules_present": (root / "node_modules").is_dir(),
         "venv_present": (root / ".venv").is_dir() or (root / "venv").is_dir(),
@@ -267,7 +276,7 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
         "tsconfig_present": (root / "tsconfig.json").is_file(),
         "clangd_present": (root / ".clangd").is_file(),
         "editorconfig_present": (root / ".editorconfig").is_file(),
-        "license_present": any((root / n).is_file() for n in ("LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING", "LICENCE")),
+        "license_present": has_license,
     }
     ext_counts: dict[str, int] = {}
     scanned = 0
@@ -275,10 +284,11 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
     truncated = False
     saw_v_ext = False
 
-    # Iterative os.scandir() stack walk: reuses cached WIN32_FIND_DATA / d_type (zero extra stat syscalls).
-    stack: list[tuple[str, str, int, bool]] = [(str(root), "", 0, False)]
-    while stack and not truncated:
-        cur_str, rel_prefix, depth, dir_in_contrib = stack.pop()
+    # Iterative level-order BFS via os.scandir(): reuses cached WIN32_FIND_DATA / d_type
+    # and ensures top-level stacks are always discovered before deep subtrees hit MAX_WALK_ENTRIES.
+    queue: collections.deque[tuple[str, str, int, bool]] = collections.deque([(str(root), "", 0, False)])
+    while queue and not truncated:
+        cur_str, rel_prefix, depth, dir_in_contrib = queue.popleft()
         sub_dirs: list[tuple[str, str, int, bool]] = []
         file_entries: list[tuple[str, str]] = []
         try:
@@ -296,8 +306,8 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
         except OSError:
             continue
         if sub_dirs:
-            sub_dirs.sort(key=lambda t: t[0], reverse=True)
-            stack.extend(sub_dirs)
+            sub_dirs.sort(key=lambda t: t[0])
+            queue.extend(sub_dirs)
         file_entries.sort(key=lambda t: t[0])
 
         for fname, fpath_str in file_entries:

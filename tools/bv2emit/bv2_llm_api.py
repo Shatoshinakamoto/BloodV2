@@ -97,6 +97,15 @@ def _check_safe_emit_dir(emit_dir: Path) -> Path:
 def inspect_workspace(repo_dir: Path, *, target_os: str | None = None, max_items: int = 12) -> dict[str, Any]:
     """Return a compact, LLM-token-budgeted `workspace_setup` v3 summary."""
     ws = workspace_setup.detect_workspace(repo_dir, target_os=target_os)
+    raw_rec = ws.get("recommended_checks")
+    if isinstance(raw_rec, dict) and raw_rec:
+        rec_checks = dict(raw_rec)
+    else:
+        rec_checks = {
+            eco: workspace_setup.ECOSYSTEM_CHECK_PLAN[eco][0]
+            for eco in ws["primary_ecosystems"]
+            if eco in workspace_setup.ECOSYSTEM_CHECK_PLAN
+        }
     return {
         "schema": "bloodv2.llm-inspect.v1",
         "repo": str(repo_dir.name),
@@ -105,7 +114,7 @@ def inspect_workspace(repo_dir: Path, *, target_os: str | None = None, max_items
         "opaque_cache_triggers": ws["opaque_cache_triggers"][:max_items],
         "files_scanned": ws["files_scanned"],
         "scan_truncated": ws["scan_truncated"],
-        "recommended_tier0_checks": ws.get("recommended_checks", {}) if isinstance(ws.get("recommended_checks"), dict) else {},
+        "recommended_tier0_checks": rec_checks,
         "untrusted_scripts_executed": False,
     }
 
