@@ -1,0 +1,41 @@
+{
+  "schema": "bloodv2.foreign-surface.v1",
+  "title": "Dynamic Foreign Ecosystem Surface Contract (Route C, Zero Static Allow-List)",
+  "static_allowlist_allowed": false,
+  "tier3_probe_default_enabled": false,
+  "host_install_scripts_allowed": false,
+  "allow_ffi_is_sandbox": false,
+  "trust_tiers": [
+    "authoritative",
+    "inferred",
+    "runtime_verified",
+    "opaque_unverified"
+  ],
+  "extraction_tiers": [
+    { "tier": 0, "name": "safe_metadata_fetch", "executes_code": false, "requires_sandbox": false },
+    { "tier": 1, "name": "machine_schemas", "executes_code": false, "requires_sandbox": false },
+    { "tier": 2, "name": "ast_bytecode_inference", "executes_code": false, "requires_sandbox": false },
+    { "tier": 3, "name": "sandboxed_runtime_probe", "executes_code": true, "requires_sandbox": true },
+    { "tier": 4, "name": "typed_escape_opaque_boundary", "executes_code": false, "requires_sandbox": false },
+    { "tier": 5, "name": "lazy_hermetic_runtime_cache", "executes_code": true, "requires_sandbox": true }
+  ],
+  "ecosystems": ["npm", "pypi", "crates", "go", "nuget", "maven", "c_abi", "wit"],
+  "required_entry_fields": [
+    "ecosystem",
+    "package",
+    "version",
+    "integrity_sha256",
+    "trust_tier",
+    "extraction_tier",
+    "needs",
+    "fails",
+    "symbols"
+  ],
+  "security_controls": [
+    "CWE-78",
+    "CWE-22",
+    "CWE-59",
+    "OWASP-LLM06-mcp-poison-canary",
+    "CCR-6-sandbox-default-deny-egress"
+  ]
+}

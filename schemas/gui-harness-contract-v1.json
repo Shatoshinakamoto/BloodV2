@@ -1,0 +1,40 @@
+{
+  "schema": "bloodv2.gui-harness-contract.v1",
+  "title": "Native Headless GUI Simulation & Verification Harness Contract (CCR-1 Safe)",
+  "wave_6a_default_backends": ["cdp_headless", "blood_ui_offscreen"],
+  "focus_free_required": true,
+  "physical_cursor_hijack_allowed": false,
+  "defaults": {
+    "max_steps": 50,
+    "timeout_seconds": 30,
+    "max_frames": 100,
+    "max_frame_bytes": 26214400,
+    "idle_residual_mb": 0,
+    "egress_policy": "deny"
+  },
+  "operations": [
+    "gui_tree",
+    "gui_action",
+    "gui_screenshot"
+  ],
+  "action_kinds": [
+    "click",
+    "dblclick",
+    "type",
+    "key",
+    "scroll",
+    "hover",
+    "drag",
+    "invoke_pattern"
+  ],
+  "backends": [
+    { "id": "cdp_headless", "os": ["windows", "linux", "macos"], "focus_free": true, "status": "wave_6a" },
+    { "id": "blood_ui_offscreen", "os": ["linux", "macos"], "focus_free": true, "status": "wave_6a_windows_blocked_upstream" },
+    { "id": "weston_headless", "os": ["linux"], "focus_free": true, "status": "wave_6b" },
+    { "id": "xvfb_atspi", "os": ["linux"], "focus_free": true, "status": "wave_6b" },
+    { "id": "win_vdd_uia", "os": ["windows"], "focus_free": true, "status": "wave_6c_requires_vdd" },
+    { "id": "macos_ax", "os": ["macos"], "focus_free": false, "status": "wave_6d_secondary_user_or_ci" }
+  ],
+  "trace_bundle_files": ["trace.jsonl", "a11y-tree.json", "keyframes/"],
+  "security_controls": ["CCR-1", "CCR-5", "CCR-6", "CWE-22", "CWE-400"]
+}
