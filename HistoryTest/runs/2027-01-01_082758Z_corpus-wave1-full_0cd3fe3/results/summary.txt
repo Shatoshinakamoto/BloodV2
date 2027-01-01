@@ -1,0 +1,7 @@
+verdict: pass
+exit_code: 0
+duration_s: 30.201
+passed: 
+failed: 
+skipped: 
+summary: Rerun after adapter_stamp.py fix for ';', ';;', '#!' and '#version' directives across 88 cloned repos and 20 bv2emit targets (LLM: Antigravity/Gemini)

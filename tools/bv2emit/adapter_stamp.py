@@ -21,8 +21,12 @@ def ir_canonical_sha256(ir_doc: dict[str, Any]) -> str:
 
 
 def stamp_adapter(source: str, ir_doc: dict[str, Any], *, comment_prefix: str = "//") -> str:
-    """Prepend a deterministic `@generated sha256:<hex>` banner to generated source."""
-    if comment_prefix not in ("//", "#", "--", "/*"):
+    """Prepend a deterministic `@generated sha256:<hex>` banner to generated source.
+
+    Preserves mandatory line-1 directives (`#!...` shebangs, `#version ...` GLSL headers)
+    by placing the banner immediately after line 1 (within `verify_adapter_stamp`'s 5-line window).
+    """
+    if comment_prefix not in ("//", "#", "--", ";", ";;", "/*"):
         raise ValueError(f"unsupported comment prefix: {comment_prefix!r}")
     digest = ir_canonical_sha256(ir_doc)
     header = (
@@ -30,6 +34,9 @@ def stamp_adapter(source: str, ir_doc: dict[str, Any], *, comment_prefix: str = 
         if comment_prefix == "/*"
         else f"{comment_prefix} @generated sha256:{digest} — DO NOT EDIT BY HAND (BV2-ENT-19)\n"
     )
+    if source.startswith("#!") or source.startswith("#version "):
+        first, sep, rest = source.partition("\n")
+        return first + sep + header + rest
     return header + source
 
 

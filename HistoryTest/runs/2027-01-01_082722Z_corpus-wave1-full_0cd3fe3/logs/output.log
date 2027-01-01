@@ -1,0 +1,15 @@
+
+Traceback (most recent call last):
+  File "A:\AntiGravity\Nexus-Mono-Repo\.cache\repos\bloodv2\tools\bv2emit\run_corpus_wave1_full.py", line 688, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "A:\AntiGravity\Nexus-Mono-Repo\.cache\repos\bloodv2\tools\bv2emit\run_corpus_wave1_full.py", line 682, in main
+    out = run_full_wave1(args.corpus_dir, args.summary_md)
+  File "A:\AntiGravity\Nexus-Mono-Repo\.cache\repos\bloodv2\tools\bv2emit\run_corpus_wave1_full.py", line 541, in run_full_wave1
+    target_results[lang] = _verify_single_target(lang, ir_doc, neg_doc)
+                           ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "A:\AntiGravity\Nexus-Mono-Repo\.cache\repos\bloodv2\tools\bv2emit\run_corpus_wave1_full.py", line 232, in _verify_single_target
+    stamped = adapter_stamp.stamp_adapter(emitted, ir_doc, comment_prefix=prefix)
+  File "A:\AntiGravity\Nexus-Mono-Repo\.cache\repos\bloodv2\tools\bv2emit\adapter_stamp.py", line 26, in stamp_adapter
+    raise ValueError(f"unsupported comment prefix: {comment_prefix!r}")
+ValueError: unsupported comment prefix: ';;'

@@ -1,0 +1,7 @@
+verdict: fail
+exit_code: 1
+duration_s: 14.340
+passed: 
+failed: 
+skipped: 
+summary: Full language/stack/toolchain Wave 1 rerun across 12 owner + 76 public repos, workspace_setup v2, and 20-target bv2emit matrix (LLM: Antigravity/Gemini)
