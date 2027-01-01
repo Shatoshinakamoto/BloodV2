@@ -1,20 +1,11 @@
 #!/usr/bin/env python3
-"""Automatic zero-friction project & workspace config detector/generator (stdlib only).
+"""Automatic zero-friction project & workspace config detector/generator v3 (stdlib only).
 
 Scans ANY local repository directory read-only and generates a ready-to-use
-`nexus-workspace.json` (plus optional `--emit-configs <out_dir>` starter bundle:
-`nexus-workspace.json`, `dev-check.ps1`, `dev-check.sh`, and optional
-`.nexus-tsconfig-snippet.json`) covering 50+ programming languages, stacks, and
-toolchains:
-  - Systems/OS: C, C++, Rust, Go, Zig, Nim, Crystal, D, Odin, V, ASM, Kernel/Kbuild
-  - Web/App: JS/TS, Electron, Python, Ruby, PHP, Perl, Lua, Luau, BrightScript
-  - JVM/.NET/Mobile: Java, Kotlin, Scala, C#, F#, Swift, Dart, Objective-C
-  - BEAM/FP/Formal: Elixir, Erlang, Gleam, Haskell, OCaml, Clojure, Lean 4, Coq/Rocq,
-    Idris 2, Agda, Common Lisp, Scheme, Racket, Prolog
-  - Data/AI/GPU: R, Julia, Fortran, SQL, GraphQL, Protobuf, Solidity, CUDA, GLSL, WGSL, HLSL
-  - HDL/Legacy/Stack: SystemVerilog/Verilog, VHDL, Chisel, COBOL, Pascal, Ada/SPARK, Forth
-  - Shell/Build/IaC/CAD: PowerShell, Bash/POSIX sh, AWK, Nushell, Nix, HCL/Terraform,
-    Docker/Compose, CMake, Meson, Ninja, Bazel/Starlark, WASM/WAT, OpenSCAD, Typst, BloodV2
+`nexus-workspace.json` (plus optional `--emit-configs <out_dir>` one-command
+starter bundle: `nexus-workspace.json`, `dev-check.ps1`, `dev-check.sh`,
+`.nexus-editorconfig`, `.vscode/tasks.nexus.json`, optional `.nexus-tsconfig-snippet.json`,
+and optional `.nexus-clangd.yaml`) covering 100+ languages, stacks, toolchains, and formats.
 
 Security controls:
   - Read-only directory walk; refuses symlinks & escapes (CWE-22, CWE-59).
@@ -50,6 +41,7 @@ ECOSYSTEM_MARKERS: dict[str, tuple[str, ...]] = {
     "meson": ("meson.build", "meson_options.txt"),
     "ninja": ("build.ninja", "configure.py"),
     "bazel": ("WORKSPACE", "WORKSPACE.bazel", "MODULE.bazel", "BUILD", "BUILD.bazel"),
+    "just": ("justfile", "Justfile"),
     "jvm": ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "build.sbt", "build.sc"),
     "dotnet": (".sln", ".csproj", ".fsproj", "global.json"),
     "swift": ("Package.swift",),
@@ -70,6 +62,9 @@ ECOSYSTEM_MARKERS: dict[str, tuple[str, ...]] = {
     "haskell": (".cabal", "stack.yaml", "cabal.project"),
     "ocaml": ("dune-project", "dune", ".opam"),
     "clojure": ("deps.edn", "project.clj"),
+    "elm": ("elm.json",),
+    "purescript": ("spago.yaml", "spago.dhall"),
+    "rescript": ("rescript.json", "bsconfig.json"),
     "lean4": ("lakefile.lean", "lakefile.toml", "lean-toolchain"),
     "coq": ("_CoqProject", "_RocqProject"),
     "idris2": (".ipkg",),
@@ -79,77 +74,67 @@ ECOSYSTEM_MARKERS: dict[str, tuple[str, ...]] = {
     "solidity": ("hardhat.config.js", "hardhat.config.ts", "foundry.toml"),
     "protobuf": ("buf.yaml", "buf.gen.yaml"),
     "graphql": (".graphqlrc", ".graphqlrc.json", "graphql.config.js"),
+    "gdscript": ("project.godot",),
+    "haxe": ("haxelib.json",),
+    "pony": ("corral.json",),
+    "helm": ("Chart.yaml",),
+    "ansible": ("ansible.cfg",),
     "nix": ("flake.nix", "default.nix", "shell.nix"),
     "hcl_terraform": (".terraform.lock.hcl",),
     "kernel": ("Kbuild", "Kconfig"),
     "docker_iac": ("Dockerfile", "docker-compose.yml", "compose.yml", "compose.yaml"),
     "brightscript": ("manifest",),
     "typst": ("typst.toml",),
+    "cue": ("cue.mod",),
+    "kcl": ("kcl.mod",),
 }
 
 EXT_MARKERS: dict[str, str] = {
     ".ts": "js_ts", ".tsx": "js_ts", ".js": "js_ts", ".jsx": "js_ts", ".mjs": "js_ts", ".cjs": "js_ts",
+    ".svelte": "svelte", ".vue": "vue", ".astro": "astro", ".mdx": "mdx",
+    ".html": "html", ".htm": "html", ".css": "css", ".scss": "scss", ".sass": "scss", ".less": "css",
+    ".coffee": "coffeescript", ".elm": "elm", ".purs": "purescript", ".res": "rescript", ".resi": "rescript",
     ".py": "python", ".pyi": "python",
     ".rs": "rust",
     ".go": "go",
     ".c": "c_cpp", ".cc": "c_cpp", ".cpp": "c_cpp", ".cxx": "c_cpp", ".h": "c_cpp", ".hh": "c_cpp", ".hpp": "c_cpp",
     ".m": "objc", ".mm": "objc",
-    ".java": "jvm", ".kt": "kotlin", ".kts": "kotlin", ".scala": "scala", ".sc": "scala",
-    ".cs": "dotnet", ".fs": "fsharp", ".fsx": "fsharp",
-    ".swift": "swift",
-    ".dart": "dart",
-    ".zig": "zig",
-    ".nim": "nim", ".nims": "nim",
-    ".cr": "crystal",
-    ".d": "dlang",
-    ".odin": "odin",
-    ".v": "hdl_or_v",
-    ".sv": "hdl", ".svh": "hdl", ".vh": "hdl", ".vhd": "vhdl", ".vhdl": "vhdl",
-    ".rb": "ruby",
-    ".php": "php",
-    ".pl": "perl", ".pm": "perl", ".t": "perl",
-    ".lua": "lua", ".luau": "luau",
-    ".r": "r_lang", ".rmd": "r_lang",
-    ".jl": "julia",
-    ".ex": "elixir", ".exs": "elixir",
-    ".erl": "erlang", ".hrl": "erlang",
-    ".gleam": "gleam",
-    ".hs": "haskell", ".lhs": "haskell",
-    ".ml": "ocaml", ".mli": "ocaml",
+    ".java": "jvm", ".kt": "kotlin", ".kts": "kotlin", ".scala": "scala", ".sc": "scala", ".groovy": "groovy",
+    ".cs": "dotnet", ".fs": "fsharp", ".fsx": "fsharp", ".vb": "dotnet",
+    ".swift": "swift", ".dart": "dart",
+    ".zig": "zig", ".nim": "nim", ".nims": "nim", ".cr": "crystal", ".d": "dlang", ".odin": "odin",
+    ".ha": "hare",
+    ".v": "hdl_or_v", ".sv": "hdl", ".svh": "hdl", ".vh": "hdl", ".vhd": "vhdl", ".vhdl": "vhdl",
+    ".rb": "ruby", ".php": "php", ".pl": "perl", ".pm": "perl", ".raku": "raku", ".rakumod": "raku",
+    ".lua": "lua", ".luau": "luau", ".r": "r_lang", ".rmd": "r_lang", ".jl": "julia",
+    ".ex": "elixir", ".exs": "elixir", ".erl": "erlang", ".hrl": "erlang", ".gleam": "gleam",
+    ".hs": "haskell", ".lhs": "haskell", ".ml": "ocaml", ".mli": "ocaml",
     ".clj": "clojure", ".cljs": "clojure", ".cljc": "clojure",
-    ".lean": "lean4",
-    ".idr": "idris2",
-    ".agda": "agda",
+    ".lean": "lean4", ".idr": "idris2", ".agda": "agda", ".dfy": "dafny", ".tla": "tla", ".als": "alloy", ".fst": "fstar",
     ".lisp": "common_lisp", ".lsp": "common_lisp", ".asd": "common_lisp", ".el": "emacs_lisp",
-    ".scm": "scheme", ".sld": "scheme",
-    ".rkt": "racket",
-    ".pro": "prolog",
-    ".sql": "sql",
-    ".graphql": "graphql", ".gql": "graphql",
-    ".proto": "protobuf",
-    ".sol": "solidity", ".move": "move",
-    ".cu": "cuda", ".cuh": "cuda",
+    ".scm": "scheme", ".sld": "scheme", ".rkt": "racket", ".pro": "prolog",
+    ".sql": "sql", ".graphql": "graphql", ".gql": "graphql",
+    ".proto": "protobuf", ".capnp": "capnp", ".fbs": "flatbuffers", ".avsc": "avro", ".thrift": "thrift",
+    ".sol": "solidity", ".vy": "vyper", ".move": "move",
+    ".cue": "cue", ".rego": "rego", ".jsonnet": "jsonnet", ".libsonnet": "jsonnet", ".dhall": "dhall", ".ncl": "nickel", ".k": "kcl",
+    ".cu": "cuda", ".cuh": "cuda", ".cl": "opencl",
     ".glsl": "shaders", ".vert": "shaders", ".frag": "shaders", ".comp": "shaders",
-    ".wgsl": "wgsl", ".hlsl": "hlsl", ".fx": "hlsl",
+    ".wgsl": "wgsl", ".hlsl": "hlsl", ".fx": "hlsl", ".slang": "slang",
+    ".gd": "gdscript", ".hx": "haxe", ".vala": "vala", ".u": "unison", ".pony": "pony", ".red": "red",
+    ".p4": "p4", ".bt": "bpftrace", ".bqn": "bqn", ".mzn": "minizinc", ".ahk": "autohotkey", ".nsi": "nsis",
+    ".st": "smalltalk_or_plc", ".mat": "matlab", ".gcode": "gcode",
     ".f90": "fortran", ".f95": "fortran", ".f03": "fortran", ".f": "fortran",
     ".cob": "cobol", ".cbl": "cobol", ".cpy": "cobol",
     ".pas": "pascal", ".pp": "pascal", ".lpr": "pascal",
     ".adb": "ada_spark", ".ads": "ada_spark",
     ".fth": "forth", ".4th": "forth",
-    ".sh": "shell", ".bash": "shell",
-    ".ps1": "powershell", ".psm1": "powershell",
-    ".awk": "awk",
+    ".sh": "shell", ".bash": "shell", ".zsh": "shell", ".fish": "shell",
+    ".ps1": "powershell", ".psm1": "powershell", ".awk": "awk",
     ".asm": "asm", ".s": "asm", ".nasm": "asm",
-    ".brs": "brightscript",
-    ".scad": "openscad",
-    ".typ": "typst",
-    ".nu": "nushell",
-    ".nix": "nix",
-    ".tf": "hcl_terraform", ".tfvars": "hcl_terraform", ".hcl": "hcl_terraform",
-    ".bzl": "bazel",
-    ".wat": "wasm_wat", ".wast": "wasm_wat", ".wasm": "wasm_wat",
-    ".cmake": "cmake",
-    ".bv2": "bloodv2",
+    ".brs": "brightscript", ".scad": "openscad", ".typ": "typst", ".ly": "lilypond", ".adoc": "asciidoc", ".tex": "latex",
+    ".nu": "nushell", ".nix": "nix", ".tf": "hcl_terraform", ".tfvars": "hcl_terraform", ".hcl": "hcl_terraform",
+    ".bzl": "bazel", ".wat": "wasm_wat", ".wast": "wasm_wat", ".wasm": "wasm_wat", ".wit": "wit",
+    ".cmake": "cmake", ".ll": "llvm_ir", ".bv2": "bloodv2",
 }
 
 ECOSYSTEM_CHECK_PLAN: dict[str, tuple[str, str]] = {
@@ -160,6 +145,7 @@ ECOSYSTEM_CHECK_PLAN: dict[str, tuple[str, str]] = {
     "jvm": ("javac -Xlint:all <file>  # or ./gradlew compileJava", "mvn test / ./gradlew test"),
     "kotlin": ("kotlinc -Werror <file>  # or ./gradlew compileKotlin", "./gradlew check"),
     "scala": ("scalac / sbt compile", "sbt test"),
+    "groovy": ("groovyc <file.groovy>", "./gradlew test"),
     "dotnet": ("dotnet build --no-restore", "dotnet test"),
     "fsharp": ("dotnet build --no-restore", "dotnet test"),
     "swift": ("swift build", "swift test"),
@@ -167,72 +153,77 @@ ECOSYSTEM_CHECK_PLAN: dict[str, tuple[str, str]] = {
     "objc": ("clang -fobjc-arc -fsyntax-only <file>", "xcodebuild/gnustep test"),
     "zig": ("zig ast-check <file>", "zig build test"),
     "nim": ("nim check <file>", "nimble test"),
-    "crystal": ("crystal tool format --check && crystal build --no-codegen <file>", "crystal spec"),
+    "crystal": ("crystal build --no-codegen <file>", "crystal spec"),
     "dlang": ("dmd -o- <file>", "dub test"),
     "odin": ("odin check <dir>", "odin test <dir>"),
     "vlang": ("v -check-syntax <file>", "v test ."),
+    "hare": ("hare check", "hare test"),
     "ruby": ("ruby -wc <file>", "bundle exec rspec/rake test"),
     "php": ("php -l <file>", "vendor/bin/phpunit"),
     "perl": ("perl -cw <file>", "prove -lr t"),
+    "raku": ("raku -c <file>", "zef test ."),
     "lua": ("luac -p <file>", "busted"),
     "luau": ("luau-analyze <file>", "luau test"),
     "r_lang": ("Rscript -e \"parse('<file>')\"", "Rscript -e \"testthat::test_local()\""),
-    "julia": ("julia --project=. -e 'using Pkg; Pkg.instantiate()'", "julia --project=. -e 'using Pkg; Pkg.test()'"),
+    "julia": ("julia --project=. -e 'using Pkg; Pkg.status()'", "julia --project=. -e 'using Pkg; Pkg.test()'"),
     "elixir": ("mix compile --warnings-as-errors", "mix test"),
     "erlang": ("rebar3 compile", "rebar3 eunit ct"),
     "gleam": ("gleam check", "gleam test"),
     "haskell": ("ghc -fno-code <file>", "cabal test / stack test"),
     "ocaml": ("dune build @check", "dune runtest"),
-    "clojure": ("clojure -M:check  # clj-kondo", "clojure -M:test"),
+    "clojure": ("clj-kondo --lint src", "clojure -M:test"),
+    "elm": ("elm make --output=/dev/null", "elm-test"),
+    "purescript": ("spago build", "spago test"),
+    "rescript": ("npx rescript", "npm test"),
     "lean4": ("lake build", "lake env lean --test"),
     "coq": ("coqc -R . <lib> <file>", "make validate"),
     "idris2": ("idris2 --check <file>", "idris2 --test-pkg"),
     "agda": ("agda --safe <file>", "agda --typecheck"),
+    "dafny": ("dafny verify <file.dfy>", "dafny test <file.dfy>"),
+    "tla": ("tlc <spec.tla>", "tlc model check"),
     "common_lisp": ("sbcl --non-interactive --eval \"(compile-file ...)\"", "asdf:test-system"),
     "emacs_lisp": ("emacs --batch -f batch-byte-compile <file.el>", "ert-run-tests-batch-and-exit"),
-    "move": ("aptos move compile  # or sui move build", "aptos move test / sui move test"),
     "scheme": ("chibi-scheme / guile compile check", "SRFI test runner"),
     "racket": ("raco make <file>", "raco test ."),
     "prolog": ("swipl -g halt -t 'consult(\"<file>\")'", "swipl run_tests"),
-    "sql": ("sqlite3 :memory: < <schema.sql>  # or sqlfluff lint", "sqlfluff lint && db unit tests"),
+    "sql": ("sqlite3 :memory: < <schema.sql>  # or sqlfluff lint", "sqlfluff lint && db tests"),
     "graphql": ("graphql schema parse/validate", "schema contract tests"),
     "protobuf": ("protoc --descriptor_set_out=/dev/null <file>  # or buf lint", "buf breaking"),
     "solidity": ("solc --bin <file>  # or forge build", "forge test"),
-    "cuda": ("nvcc -fsyntax-only <file>  # or clang -x cuda --cuda-host-only", "ctest / device smoke"),
+    "move": ("aptos move compile  # or sui move build", "aptos move test / sui move test"),
+    "cue": ("cue vet ./...", "cue eval ./..."),
+    "rego": ("opa check <policy.rego>", "opa test ."),
+    "jsonnet": ("jsonnetfmt --test <file.jsonnet>", "jsonnet unit tests"),
+    "dhall": ("dhall lint --check <file.dhall>", "dhall test"),
+    "cuda": ("nvcc -fsyntax-only <file>", "ctest / device smoke"),
     "shaders": ("glslangValidator <shader>", "spirv-val <spv>"),
     "wgsl": ("naga <shader.wgsl>", "wgpu headless test"),
-    "hlsl": ("dxc -T ps_6_0 <shader.hlsl>  # or glslangValidator -D", "shader validation"),
+    "hlsl": ("dxc -T ps_6_0 <shader.hlsl>", "shader validation"),
+    "slang": ("slangc <shader.slang> -target spirv", "spirv-val"),
     "hdl": ("verilator --lint-only <top.sv>", "iverilog / verilator sim"),
     "vhdl": ("ghdl -s <file.vhd>", "ghdl -r / vunit"),
     "fortran": ("gfortran -fsyntax-only <file>", "fpm test / ctest"),
     "cobol": ("cobc -fsyntax-only <file>", "cobc -x && unit runner"),
     "pascal": ("fpc -s <file>", "fpcunit"),
-    "ada_spark": ("gnatmake -gnatc <file>  # or gnatprove --mode=check", "gnatprove --mode=prove"),
+    "ada_spark": ("gnatmake -gnatc <file>", "gnatprove --mode=prove"),
     "forth": ("gforth -e bye <file>", "forth test suite"),
     "shell": ("shellcheck <script.sh> && sh -n <script.sh>", "bats / shunit2"),
     "powershell": ("pwsh/powershell AST parse check", "Pester"),
     "awk": ("gawk --lint -f <script.awk> </dev/null", "awk regression tests"),
     "asm": ("as --64 <file.s> -o <out.o> && objdump -d <out.o>", "QEMU/host smoke"),
-    "brightscript": ("roku brightscript static syntax check (manual/linter opt-in)", "Rooibos/BrightScript tests"),
+    "brightscript": ("roku brightscript static syntax check (manual/linter opt-in)", "Rooibos tests"),
+    "gdscript": ("godot --headless --check-only", "gdUnit4 headless"),
     "openscad": ("openscad --check-parameters <file.scad>", "openscad export smoke"),
     "typst": ("typst compile <file.typ> /dev/null", "typst compile regression"),
     "nushell": ("nu --ide-check 0 <file.nu>", "nu script test"),
     "nix": ("nix-instantiate --parse <file.nix>", "nix flake check"),
     "hcl_terraform": ("terraform validate  # or tofu validate", "tofu test"),
-    "bazel": ("bazel query //...  # starlark syntax", "bazel test //..."),
+    "bazel": ("bazel query //...", "bazel test //..."),
     "wasm_wat": ("wat2wasm --no-check <file.wat> -o /dev/null", "wasm-validate / wasmtime"),
-    "kernel": ("freestanding header/Kbuild static check inside CCR-6 sandbox", "QEMU / kunit inside isolated VM"),
+    "llvm_ir": ("llvm-as <file.ll> -o /dev/null", "opt -verify <file.ll>"),
+    "kernel": ("freestanding header/Kbuild static check inside CCR-6 sandbox", "QEMU / kunit inside VM"),
     "bloodv2": ("python tools/bv2emit/bv2parse.py <file.bv2>", "bv2emit round-trip + native host verify"),
 }
-
-
-def _resolve_v_ambiguous(root: Path, has_vmod: bool, has_hdl_markers: bool) -> str:
-    if has_vmod and not has_hdl_markers:
-        return "vlang"
-    if has_hdl_markers:
-        return "hdl"
-    # Default heuristic: check if .sv/.svh/.vh or verilator/yosys exist in name/root
-    return "hdl"
 
 
 def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[str, Any]:
@@ -245,6 +236,7 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
 
     ecosystems: set[str] = set()
     primary_ecosystems: set[str] = set()
+    config_formats: set[str] = set()
     configs_found: list[str] = []
     opaque_triggers: set[str] = set()
     env_state: dict[str, bool] = {
@@ -253,6 +245,8 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
         "cargo_target_present": (root / "target").is_dir(),
         "compile_commands_present": (root / "compile_commands.json").is_file(),
         "tsconfig_present": (root / "tsconfig.json").is_file(),
+        "clangd_present": (root / ".clangd").is_file(),
+        "editorconfig_present": (root / ".editorconfig").is_file(),
         "license_present": any((root / n).is_file() for n in ("LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING", "LICENCE")),
     }
     ext_counts: dict[str, int] = {}
@@ -277,33 +271,43 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
             if fpath.is_symlink():
                 continue
             rel = fpath.relative_to(root).as_posix()
+            in_contrib = "/contrib/" in f"/{rel.lower()}"
             low = fname.lower()
             ext = fpath.suffix.lower()
 
+            if ext in (".toml", ".yaml", ".yml", ".json", ".xml", ".ini", ".csv", ".tsv", ".md"):
+                config_formats.add(ext.lstrip("."))
             if ext in EXT_MARKERS:
                 mapped = EXT_MARKERS[ext]
                 if mapped == "hdl_or_v":
                     saw_v_ext = True
+                elif mapped == "smalltalk_or_plc":
+                    eco_m = "iec61131_st" if "plc" in root.name.lower() or "beremiz" in root.name.lower() else "smalltalk"
+                    ecosystems.add(eco_m)
+                    if not in_contrib:
+                        primary_ecosystems.add(eco_m)
                 else:
                     ecosystems.add(mapped)
-                    if "/contrib/" not in f"/{rel.lower()}":
+                    if not in_contrib:
                         primary_ecosystems.add(mapped)
                 ext_counts[ext] = ext_counts.get(ext, 0) + 1
 
             for eco, markers in ECOSYSTEM_MARKERS.items():
                 if fname in markers or (ext and ext in markers):
-                    # Avoid tagging generic "manifest" unless brightscript or root Roku file
                     if eco == "brightscript" and fname == "manifest":
                         if "brightscript" not in ecosystems and content_probes < MAX_CONTENT_PROBES:
                             content_probes += 1
                             try:
-                                if "bs_const" in fpath.read_text(encoding="utf-8", errors="ignore")[:512] or "ui_resolutions" in fpath.read_text(encoding="utf-8", errors="ignore")[:512]:
+                                head = fpath.read_text(encoding="utf-8", errors="ignore")[:512]
+                                if "bs_const" in head or "ui_resolutions" in head:
                                     ecosystems.add("brightscript")
+                                    if not in_contrib:
+                                        primary_ecosystems.add("brightscript")
                             except OSError:
                                 pass
                         continue
                     ecosystems.add(eco)
-                    if "/contrib/" not in f"/{rel.lower()}":
+                    if not in_contrib:
                         primary_ecosystems.add(eco)
                     if len(configs_found) < 96 and rel not in configs_found:
                         configs_found.append(rel)
@@ -342,8 +346,9 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
             break
 
     if saw_v_ext:
-        resolved = _resolve_v_ambiguous(root, "vlang" in ecosystems, "hdl" in ecosystems or (root / "Makefile").is_file() and any("veril" in c.lower() for c in configs_found))
+        resolved = "vlang" if ("vlang" in ecosystems and "hdl" not in ecosystems) else "hdl"
         ecosystems.add(resolved)
+        primary_ecosystems.add(resolved)
 
     if "go" in ecosystems and "c_cpp" in ecosystems:
         opaque_triggers.add("go_cgo_possible_native_bridge")
@@ -376,7 +381,7 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
     if "dotnet" in ecosystems or "fsharp" in ecosystems:
         setup_steps.append("dotnet restore --locked-mode  # opt-in")
 
-    for eco in sorted(ecosystems):
+    for eco in sorted(primary_ecosystems):
         plan = ECOSYSTEM_CHECK_PLAN.get(eco)
         if plan:
             t0_cmd, t2_cmd = plan
@@ -386,12 +391,13 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
                 tier2_release.append(t2_cmd)
 
     return {
-        "schema": "bloodv2.nexus-workspace.v2",
+        "schema": "bloodv2.nexus-workspace.v3",
         "project_name": root.name,
         "target_os": plat,
         "ecosystems": sorted(ecosystems),
         "primary_ecosystems": sorted(primary_ecosystems),
         "contrib_ecosystems": sorted(ecosystems - primary_ecosystems),
+        "config_formats": sorted(config_formats),
         "configs_found": configs_found[:96],
         "extension_counts": dict(sorted(ext_counts.items())),
         "env_state": env_state,
@@ -407,48 +413,63 @@ def detect_workspace(repo_dir: Path, *, target_os: str | None = None) -> dict[st
 
 
 def emit_starter_bundle(cfg: dict[str, Any], out_dir: Path) -> list[str]:
-    """Write opt-in starter workspace config files (zero auto-execution)."""
+    """Write opt-in one-command starter workspace config files (zero auto-execution)."""
     if out_dir.exists() and out_dir.is_symlink():
         raise ValueError(f"refusing symlink out_dir: {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
     written: list[str] = []
 
-    ws_path = out_dir / "nexus-workspace.json"
-    ws_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-    written.append(ws_path.name)
+    (out_dir / "nexus-workspace.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    written.append("nexus-workspace.json")
 
     ps_lines = [
         "# Generated opt-in Route C dev-check script (CCR-2/CCR-6: never auto-executed).",
-        f"# Project: {cfg['project_name']} | Ecosystems: {', '.join(cfg['ecosystems']) or 'none'}",
+        f"# Project: {cfg['project_name']} | Primary: {', '.join(cfg['primary_ecosystems']) or 'none'}",
         "$ErrorActionPreference = 'Stop'",
         "Write-Host '== Opt-in setup steps (review manually before running) =='",
+        *[f"# {s}" for s in cfg["opt_in_setup_steps"]],
+        "Write-Host '== Tier-0 inner-loop checks (review & uncomment as needed) =='",
+        *[f"# {c}" for c in cfg["tier0_inner_checks"]],
     ]
-    for s in cfg["opt_in_setup_steps"]:
-        ps_lines.append(f"# {s}")
-    ps_lines.append("Write-Host '== Tier-0 inner-loop checks (review & uncomment as needed) =='")
-    for c in cfg["tier0_inner_checks"]:
-        ps_lines.append(f"# {c}")
-    ps_path = out_dir / "dev-check.ps1"
-    ps_path.write_text("\n".join(ps_lines) + "\n", encoding="utf-8")
-    written.append(ps_path.name)
+    (out_dir / "dev-check.ps1").write_text("\n".join(ps_lines) + "\n", encoding="utf-8")
+    written.append("dev-check.ps1")
 
     sh_lines = [
         "#!/usr/bin/env sh",
         "# Generated opt-in Route C dev-check script (CCR-2/CCR-6: never auto-executed).",
-        f"# Project: {cfg['project_name']} | Ecosystems: {', '.join(cfg['ecosystems']) or 'none'}",
+        f"# Project: {cfg['project_name']} | Primary: {', '.join(cfg['primary_ecosystems']) or 'none'}",
         "set -eu",
-        "# Opt-in setup steps:",
+        *[f"# {s}" for s in cfg["opt_in_setup_steps"]],
+        *[f"# {c}" for c in cfg["tier0_inner_checks"]],
     ]
-    for s in cfg["opt_in_setup_steps"]:
-        sh_lines.append(f"# {s}")
-    sh_lines.append("# Tier-0 inner-loop checks:")
-    for c in cfg["tier0_inner_checks"]:
-        sh_lines.append(f"# {c}")
-    sh_path = out_dir / "dev-check.sh"
-    sh_path.write_text("\n".join(sh_lines) + "\n", encoding="utf-8")
-    written.append(sh_path.name)
+    (out_dir / "dev-check.sh").write_text("\n".join(sh_lines) + "\n", encoding="utf-8")
+    written.append("dev-check.sh")
 
-    if "js_ts" in cfg["ecosystems"] and not cfg["env_state"].get("tsconfig_present"):
+    if not cfg["env_state"].get("editorconfig_present"):
+        (out_dir / ".nexus-editorconfig").write_text(
+            "root = true\n\n[*]\ncharset = utf-8\nend_of_line = lf\ninsert_final_newline = true\nindent_style = space\nindent_size = 2\n\n[*.{rs,py,go,c,cpp,h,hpp,cs,java,bv2}]\nindent_size = 4\n",
+            encoding="utf-8",
+        )
+        written.append(".nexus-editorconfig")
+
+    vscode_dir = out_dir / ".vscode"
+    vscode_dir.mkdir(exist_ok=True)
+    tasks = {
+        "version": "2.0.0",
+        "tasks": [
+            {
+                "label": f"NEXUS Tier-0: {cfg['project_name']}",
+                "type": "shell",
+                "command": "pwsh" if cfg["target_os"].startswith("win") else "sh",
+                "args": ["-File", "${workspaceFolder}/dev-check.ps1"] if cfg["target_os"].startswith("win") else ["${workspaceFolder}/dev-check.sh"],
+                "problemMatcher": [],
+            }
+        ],
+    }
+    (vscode_dir / "tasks.nexus.json").write_text(json.dumps(tasks, indent=2) + "\n", encoding="utf-8")
+    written.append(".vscode/tasks.nexus.json")
+
+    if "js_ts" in cfg["primary_ecosystems"] and not cfg["env_state"].get("tsconfig_present"):
         ts_snip = {
             "compilerOptions": {
                 "target": "ES2022",
@@ -461,15 +482,21 @@ def emit_starter_bundle(cfg: dict[str, Any], out_dir: Path) -> list[str]:
             },
             "include": ["src/**/*"],
         }
-        ts_path = out_dir / ".nexus-tsconfig-snippet.json"
-        ts_path.write_text(json.dumps(ts_snip, indent=2) + "\n", encoding="utf-8")
-        written.append(ts_path.name)
+        (out_dir / ".nexus-tsconfig-snippet.json").write_text(json.dumps(ts_snip, indent=2) + "\n", encoding="utf-8")
+        written.append(".nexus-tsconfig-snippet.json")
+
+    if ("c_cpp" in cfg["primary_ecosystems"] or "cuda" in cfg["primary_ecosystems"]) and not cfg["env_state"].get("clangd_present"):
+        (out_dir / ".nexus-clangd.yaml").write_text(
+            "CompileFlags:\n  CompilationDatabase: .\n  Add: [-Wall, -Wextra]\nDiagnostics:\n  UnusedIncludes: Strict\n",
+            encoding="utf-8",
+        )
+        written.append(".nexus-clangd.yaml")
 
     return written
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Auto-detect workspace ecosystems and emit nexus-workspace.json")
+    ap = argparse.ArgumentParser(description="Auto-detect workspace ecosystems and emit starter config bundle")
     ap.add_argument("repo_dir", type=Path)
     ap.add_argument("--out", type=Path, default=None, help="Optional path to write nexus-workspace.json")
     ap.add_argument("--emit-configs", type=Path, default=None, help="Optional directory for opt-in starter config bundle")
@@ -478,7 +505,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = detect_workspace(args.repo_dir, target_os=args.target_os)
     if args.emit_configs is not None:
         files = emit_starter_bundle(cfg, args.emit_configs)
-        print(json.dumps({"ok": True, "emitted_dir": str(args.emit_configs), "files": files, "ecosystems": cfg["ecosystems"]}, indent=2))
+        print(json.dumps({"ok": True, "emitted_dir": str(args.emit_configs), "files": files, "primary_ecosystems": cfg["primary_ecosystems"]}, indent=2))
         return 0
     text = json.dumps(cfg, indent=2) + "\n"
     if args.out is not None:

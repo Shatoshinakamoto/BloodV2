@@ -1,0 +1,7 @@
+verdict: pass
+exit_code: 0
+duration_s: 46.321
+passed: 
+failed: 
+skipped: 
+summary: Full Wave 2 scan across 482 real cloned repos, workspace_setup v3, 20-target bv2emit matrix, and 12 disposable-copy round-trip injections (LLM: Antigravity/Gemini)
