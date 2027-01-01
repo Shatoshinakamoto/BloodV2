@@ -1,0 +1,7 @@
+verdict: fail
+exit_code: 5
+duration_s: 0.103
+passed: 0
+failed: 0
+skipped: 0
+summary: Phase 2 parity, Phase 5a static extractor + poison canary, Phase 6a CCR-1/5 harness

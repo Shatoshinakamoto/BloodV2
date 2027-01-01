@@ -1,0 +1,36 @@
+{
+  "area": "route-c-bench",
+  "branch_or_pr": "dev",
+  "commit": "38adf4e",
+  "date_utc": "2027-01-01T06:49:37.527332+00:00",
+  "duration_s": 0.573,
+  "exit_code": 0,
+  "files": {
+    "RUN.md": {
+      "bytes": 664,
+      "sha256": "209181d458fb23f8b4e07195e118cfe0e7dec0586acf1a8cf0ddce2c4f9757c8"
+    },
+    "command.txt": {
+      "bytes": 42,
+      "sha256": "865f470eb635133211bc8a5ec4e6e3044bebe4681dcc791086f5b6ff358b4665"
+    },
+    "environment.md": {
+      "bytes": 143,
+      "sha256": "146d4c5b0d78f7e5115e29268a263c5780e262fc7440658b01c9bc23a457b071"
+    },
+    "logs/output.log": {
+      "bytes": 463,
+      "sha256": "332b90314263bbe39032b4ccb8d0c2ae068e28f749291f30b1fdf3f1283bbec3"
+    },
+    "results/summary.txt": {
+      "bytes": 163,
+      "sha256": "3aaf1e64f6f8d2eb74caa2f205b1131fc12dfc3d3bb30ab362e50d5278d122fb"
+    }
+  },
+  "machine": "user-pc-windows",
+  "previous_manifest_sha256": "abc863edf2f7809018000292565d1a8da745ed2f4642ab79a12a26800e7d60dc",
+  "previous_run_id": "2027-01-01_064937Z_route-c-tests_38adf4e",
+  "run_id": "2027-01-01_064937Z_route-c-bench_38adf4e",
+  "schema": "nexus.history-test.manifest.v1",
+  "verdict": "pass"
+}

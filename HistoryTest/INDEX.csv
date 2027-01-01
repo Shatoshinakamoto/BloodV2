@@ -1,0 +1,5 @@
+run_id,date_utc,area,commit,branch_or_pr,machine,verdict,passed,failed,skipped,summary
+2027-01-01_064937Z_route-c-tests_38adf4e,2027-01-01T06:49:37.201269+00:00,route-c-tests,38adf4e,dev,user-pc-windows,pass,5,0,0,"Route C Phases 1, 2, 5a, and 6a unit & negative security tests"
+2027-01-01_064937Z_route-c-bench_38adf4e,2027-01-01T06:49:37.527332+00:00,route-c-bench,38adf4e,dev,user-pc-windows,pass,,,,"Host Win11 cold/warm compile-to-object baseline (clang, gcc, ftlc status)"
+2027-01-01_064938Z_route-c-extra_38adf4e,2027-01-01T06:49:38.341163+00:00,route-c-extra,38adf4e,dev,user-pc-windows,fail,0,0,0,"Phase 2 parity, Phase 5a static extractor + poison canary, Phase 6a CCR-1/5 harness"
+2027-01-01_064946Z_route-c-extra_38adf4e,2027-01-01T06:49:46.316576+00:00,route-c-extra,38adf4e,dev,user-pc-windows,pass,7,0,0,"Phase 2 parity, Phase 5a static extractor + poison canary, Phase 6a CCR-1/5 harness"

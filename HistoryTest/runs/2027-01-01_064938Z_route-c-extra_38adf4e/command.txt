@@ -1,0 +1,1 @@
+python -m unittest discover -s tools/bv2emit -p test_*.py -k PolyccExp or ForeignExtract or GuiHarness -v

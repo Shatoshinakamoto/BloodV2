@@ -1,0 +1,11 @@
+
+test_foreign_surface_accepts_opaque_unverified_npm_package (test_route_c_contracts.RouteCContractTests.test_foreign_surface_accepts_opaque_unverified_npm_package) ... ok
+test_foreign_surface_rejects_unsafe_cases (test_route_c_contracts.RouteCContractTests.test_foreign_surface_rejects_unsafe_cases) ... ok
+test_gui_harness_enforces_ccr1_ccr5_ccr6 (test_route_c_contracts.RouteCContractTests.test_gui_harness_enforces_ccr1_ccr5_ccr6) ... ok
+test_polycc_exp_opt_in_and_release_block (test_route_c_contracts.RouteCContractTests.test_polycc_exp_opt_in_and_release_block) ... ok
+test_schema_files_load_and_encode_route_c_defaults (test_route_c_contracts.RouteCContractTests.test_schema_files_load_and_encode_route_c_defaults) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.001s
+
+OK

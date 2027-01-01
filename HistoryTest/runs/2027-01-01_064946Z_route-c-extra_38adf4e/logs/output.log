@@ -1,0 +1,13 @@
+
+test_npm_dts_hits_tier1_authoritative (test_foreign_extract.ForeignExtractTests.test_npm_dts_hits_tier1_authoritative) ... ok
+test_pypi_ast_and_opaque_fallback (test_foreign_extract.ForeignExtractTests.test_pypi_ast_and_opaque_fallback) ... ok
+test_undocumented_npm_js_hits_tier2_inferred_and_flags_poison (test_foreign_extract.ForeignExtractTests.test_undocumented_npm_js_hits_tier2_inferred_and_flags_poison) ... ok
+test_detects_focus_theft_and_idle_leak (test_gui_harness.GuiHarnessTests.test_detects_focus_theft_and_idle_leak) ... ok
+test_focus_free_trace_writes_bundle (test_gui_harness.GuiHarnessTests.test_focus_free_trace_writes_bundle) ... ok
+test_emits_devcheck_banner_and_passes_host_compiler_parity (test_polycc_exp.PolyccExpTests.test_emits_devcheck_banner_and_passes_host_compiler_parity) ... ok
+test_requires_opt_in_and_blocks_release_slot (test_polycc_exp.PolyccExpTests.test_requires_opt_in_and_blocks_release_slot) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.126s
+
+OK

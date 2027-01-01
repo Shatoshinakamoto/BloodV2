@@ -1,0 +1,24 @@
+{
+  "schema": "bloodv2.route-c-bench.v1",
+  "bv2_emit_ms": 0.028,
+  "compilers": [
+    {
+      "compiler": "ftlc",
+      "status": "not_installed"
+    },
+    {
+      "compiler": "clang",
+      "status": "ok",
+      "cold_ms": 58.55,
+      "warm_median_ms": 50.64,
+      "obj_bytes": 1055
+    },
+    {
+      "compiler": "gcc",
+      "status": "ok",
+      "cold_ms": 77.25,
+      "warm_median_ms": 68.39,
+      "obj_bytes": 1057
+    }
+  ]
+}
