@@ -1,0 +1,7 @@
+verdict: pass
+exit_code: 0
+duration_s: 0.089
+passed: 1
+failed: 0
+skipped: 0
+summary: Verify ecosystem detection, opaque triggers & OS-aware Tier 0 plan

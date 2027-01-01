@@ -1,0 +1,7 @@
+
+test_detects_ts_rust_go_cpp_and_opaque_triggers (test_workspace_setup.WorkspaceSetupTests.test_detects_ts_rust_go_cpp_and_opaque_triggers) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.008s
+
+OK

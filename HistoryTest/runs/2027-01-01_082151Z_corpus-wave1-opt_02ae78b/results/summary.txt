@@ -1,0 +1,7 @@
+verdict: pass
+exit_code: 0
+duration_s: 11.349
+passed: 
+failed: 
+skipped: 
+summary: Re-measured BEFORE/AFTER on all 12 repos (ollama 11298ms -> optimized) + Zlib/BSD license hints

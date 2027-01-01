@@ -1,0 +1,7 @@
+verdict: pass
+exit_code: 0
+duration_s: 11.151
+passed: 
+failed: 
+skipped: 
+summary: Verify ollama stays ~88ms AND flags go_cgo_possible_native_bridge alongside ripgrep build.rs & KernelPatch Kbuild (LLM credit: Antigravity/Gemini)

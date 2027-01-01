@@ -1,0 +1,36 @@
+{
+  "area": "workspace-setup",
+  "branch_or_pr": "dev",
+  "commit": "02ae78b",
+  "date_utc": "2027-01-01T08:22:02.822890+00:00",
+  "duration_s": 0.089,
+  "exit_code": 0,
+  "files": {
+    "RUN.md": {
+      "bytes": 654,
+      "sha256": "6e7cf9b60c924bcae2e0236f95e1216de106a70d58d187e68f679b59303eb9b9"
+    },
+    "command.txt": {
+      "bytes": 76,
+      "sha256": "b6ddb6dbe4f0ddd3c6a13b83dd152c12cd725c41c4ae82374113cac4d395a3d4"
+    },
+    "environment.md": {
+      "bytes": 143,
+      "sha256": "146d4c5b0d78f7e5115e29268a263c5780e262fc7440658b01c9bc23a457b071"
+    },
+    "logs/output.log": {
+      "bytes": 251,
+      "sha256": "a3819ad684e691b8a1d91a35a8a74975d80a5a5fe9812ac4566482587010cc73"
+    },
+    "results/summary.txt": {
+      "bytes": 159,
+      "sha256": "c1fccf735c3ab8c571db4cce5499e28ca421c97d4d225494a671f8a4e94795bd"
+    }
+  },
+  "machine": "user-pc-windows",
+  "previous_manifest_sha256": "539c687d4d7623a7a0dc0f8b99ec9387ce31a5071d35e32e27e12c01cef66797",
+  "previous_run_id": "2027-01-01_082151Z_corpus-wave1-opt_02ae78b",
+  "run_id": "2027-01-01_082202Z_workspace-setup_02ae78b",
+  "schema": "nexus.history-test.manifest.v1",
+  "verdict": "pass"
+}

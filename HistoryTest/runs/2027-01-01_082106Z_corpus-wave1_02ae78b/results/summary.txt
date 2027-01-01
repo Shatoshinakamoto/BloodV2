@@ -1,0 +1,7 @@
+verdict: pass
+exit_code: 0
+duration_s: 25.114
+passed: 
+failed: 
+skipped: 
+summary: 5 owner non-NEXUS + 7 hefty public repos (ollama, zlib, nlohmann/json, ripgrep, flask, raylib, zod): workspace_setup, foreign_extract, .bv2 round-trip + repo-native smokes (LLM credit: Antigravity/Gemini)

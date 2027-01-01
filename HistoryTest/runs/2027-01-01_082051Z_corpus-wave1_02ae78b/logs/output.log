@@ -1,0 +1,11 @@
+
+Traceback (most recent call last):
+  File "A:\AntiGravity\Nexus-Mono-Repo\.cache\repos\bloodv2\tools\bv2emit\run_corpus_wave1.py", line 409, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "A:\AntiGravity\Nexus-Mono-Repo\.cache\repos\bloodv2\tools\bv2emit\run_corpus_wave1.py", line 404, in main
+    print(json.dumps(run_wave1(args.corpus_dir, args.summary_md), indent=2))
+                     ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "A:\AntiGravity\Nexus-Mono-Repo\.cache\repos\bloodv2\tools\bv2emit\run_corpus_wave1.py", line 300, in run_wave1
+    ir_doc = bv2parse.parse_bv2(GUARD_BV2, module="corpus_guard", entry_args=[100, 58])
+TypeError: parse_bv2() got an unexpected keyword argument 'module'
