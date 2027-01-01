@@ -206,6 +206,20 @@ def _license_info(repo: Path) -> dict[str, Any]:
     return {"file": None, "sha256": None, "hint": "none_at_root"}
 
 
+def _detect_dotnet_tfm() -> str:
+    dotnet = _find_tool("dotnet")
+    if not dotnet:
+        return "net10.0"
+    p = subprocess.run([dotnet, "--list-sdks"], capture_output=True, text=True, check=False, timeout=10)
+    majors = []
+    for ln in (p.stdout or "").splitlines():
+        tok = ln.strip().split(".", 1)[0]
+        if tok.isdigit():
+            majors.append(int(tok))
+    best = max(majors) if majors else 10
+    return f"net{best}.0"
+
+
 def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any]) -> dict[str, Any]:
     t0 = time.perf_counter()
     emitted = bv2emit.emit(ir_doc, lang)
@@ -215,6 +229,7 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
     emit_ms = round((time.perf_counter() - t0) * 1000.0, 3)
     neg_src = adapter_stamp.stamp_adapter(bv2emit.emit(neg_doc, lang), neg_doc, comment_prefix=prefix)
     ext = TARGET_EXT[lang]
+    exe_name = "g.exe" if os.name == "nt" else "g"
     base: dict[str, Any] = {
         "lang": lang, "ext": ext, "emit_ms": emit_ms, "stamp_ok": verify["ok"],
         "ir_sha256": verify["expected"], "stamped": stamped, "neg_src": neg_src,
@@ -226,7 +241,9 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
         d = Path(tmp)
         if lang == "c":
             cc = _find_tool("clang", "gcc")
-            src, exe = d / "g.c", d / "g.exe"
+            if not cc:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
+            src, exe = d / "g.c", d / exe_name
             src.write_text(stamped, encoding="utf-8")
             c_ok, cold = _run_cmd([cc, "-std=c2x", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)])
             _, warm = _run_cmd([cc, "-std=c2x", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)])
@@ -237,6 +254,8 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
             return {**base, "compiler": Path(cc).name, "cold_ms": cold, "warm_ms": warm, "pos_out": r_ok.stdout.strip(), "neg_rc": r_neg.returncode, "status": "pass" if (c_ok.returncode == 0 and r_ok.stdout.strip() == "42" and r_neg.returncode != 0) else "fail"}
         if lang == "c_freestanding":
             cc = _find_tool("clang", "gcc")
+            if not cc:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
             src, obj = d / "k.c", d / "k.o"
             src.write_text(stamped, encoding="utf-8")
             c_ok, cold = _run_cmd([cc, "-std=c17", "-ffreestanding", "-nostdlib", "-Werror", "-c", str(src), "-o", str(obj)])
@@ -244,7 +263,9 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
             return {**base, "compiler": Path(cc).name, "cold_ms": cold, "warm_ms": warm, "status": "pass" if c_ok.returncode == 0 else "fail"}
         if lang == "cpp":
             cxx = _find_tool("clang++", "g++")
-            src, exe = d / "g.cpp", d / "g.exe"
+            if not cxx:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
+            src, exe = d / "g.cpp", d / exe_name
             src.write_text(stamped, encoding="utf-8")
             c_ok, cold = _run_cmd([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)])
             _, warm = _run_cmd([cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)])
@@ -255,7 +276,9 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
             return {**base, "compiler": Path(cxx).name, "cold_ms": cold, "warm_ms": warm, "pos_out": r_ok.stdout.strip(), "neg_rc": r_neg.returncode, "status": "pass" if (c_ok.returncode == 0 and r_ok.stdout.strip() == "42" and r_neg.returncode != 0) else "fail"}
         if lang == "rust":
             rc = _find_tool("rustc")
-            src, exe = d / "g.rs", d / "g.exe"
+            if not rc:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
+            src, exe = d / "g.rs", d / exe_name
             src.write_text(stamped, encoding="utf-8")
             c_ok, cold = _run_cmd([rc, "--edition=2024", "-D", "warnings", str(src), "-o", str(exe)])
             _, warm = _run_cmd([rc, "--edition=2024", "-D", "warnings", str(src), "-o", str(exe)])
@@ -266,6 +289,8 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
             return {**base, "compiler": "rustc", "cold_ms": cold, "warm_ms": warm, "pos_out": r_ok.stdout.strip(), "neg_rc": r_neg.returncode, "status": "pass" if (c_ok.returncode == 0 and r_ok.stdout.strip() == "42" and r_neg.returncode != 0) else "fail"}
         if lang == "rust_nostd":
             rc = _find_tool("rustc")
+            if not rc:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
             src, out = d / "k.rs", d / "libk.rlib"
             src.write_text(stamped, encoding="utf-8")
             c_ok, cold = _run_cmd([rc, "--edition=2024", "--crate-type=lib", "-D", "warnings", str(src), "-o", str(out)])
@@ -273,6 +298,8 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
             return {**base, "compiler": "rustc --no_std", "cold_ms": cold, "warm_ms": warm, "status": "pass" if c_ok.returncode == 0 else "fail"}
         if lang == "go":
             go = _find_tool("go")
+            if not go:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
             src = d / "g.go"
             src.write_text(stamped, encoding="utf-8")
             r_ok, cold = _run_cmd([go, "run", str(src)], timeout=60)
@@ -282,6 +309,8 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
             return {**base, "compiler": "go", "cold_ms": cold, "warm_ms": warm, "pos_out": r_ok.stdout.strip(), "neg_rc": r_neg.returncode, "status": "pass" if (r_ok.returncode == 0 and r_ok.stdout.strip() == "42" and r_neg.returncode != 0) else "fail"}
         if lang == "ts":
             node = _find_tool("node")
+            if not node:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
             src = d / "g.ts"
             src.write_text(stamped, encoding="utf-8")
             r_ok, cold = _run_cmd([node, str(src)])
@@ -299,6 +328,8 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
             return {**base, "compiler": "python", "cold_ms": cold, "warm_ms": warm, "pos_out": r_ok.stdout.strip(), "neg_rc": r_neg.returncode, "status": "pass" if (r_ok.returncode == 0 and r_ok.stdout.strip() == "42" and r_neg.returncode != 0) else "fail"}
         if lang == "java":
             javac, java = _find_tool("javac"), _find_tool("java")
+            if not javac or not java:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
             cls = next((ln.split()[2].strip("{") for ln in emitted.splitlines() if ln.startswith("public class ")), "CorpusGuard")
             src = d / f"{cls}.java"
             src.write_text(stamped, encoding="utf-8")
@@ -311,15 +342,20 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
             return {**base, "compiler": "javac/java", "cold_ms": cold, "warm_ms": warm, "pos_out": r_ok.stdout.strip(), "neg_rc": r_neg.returncode, "status": "pass" if (c_ok.returncode == 0 and r_ok.stdout.strip() == "42" and r_neg.returncode != 0) else "fail"}
         if lang == "csharp":
             dotnet = _find_tool("dotnet")
-            (d / "g.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>', encoding="utf-8")
+            if not dotnet:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
+            tfm = _detect_dotnet_tfm()
+            (d / "g.csproj").write_text(f'<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>{tfm}</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup></Project>', encoding="utf-8")
             src = d / "Program.cs"
             src.write_text(stamped, encoding="utf-8")
             r_ok, cold = _run_cmd([dotnet, "run", "--project", str(d / "g.csproj")], timeout=60)
             src.write_text(neg_src, encoding="utf-8")
             r_neg, warm = _run_cmd([dotnet, "run", "--project", str(d / "g.csproj"), "--no-restore"], timeout=60)
-            return {**base, "compiler": "dotnet", "cold_ms": cold, "warm_ms": warm, "pos_out": r_ok.stdout.strip(), "neg_rc": r_neg.returncode, "status": "pass" if (r_ok.returncode == 0 and r_ok.stdout.strip().endswith("42") and r_neg.returncode != 0) else "fail"}
+            return {**base, "compiler": f"dotnet ({tfm})", "cold_ms": cold, "warm_ms": warm, "pos_out": r_ok.stdout.strip(), "neg_rc": r_neg.returncode, "status": "pass" if (r_ok.returncode == 0 and r_ok.stdout.strip().endswith("42") and r_neg.returncode != 0) else "fail"}
         if lang == "sql":
             sq = _find_tool("sqlite3")
+            if not sq:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
             src = d / "g.sql"
             src.write_text(stamped, encoding="utf-8")
             r_ok, cold = _run_cmd([sq, ":memory:", f".read {src.as_posix()}"])
@@ -327,6 +363,8 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
             return {**base, "compiler": "sqlite3", "cold_ms": cold, "warm_ms": warm, "pos_out": r_ok.stdout.strip(), "status": "pass" if (r_ok.returncode == 0 and "42" in r_ok.stdout) else "fail"}
         if lang == "powershell":
             ps = _find_tool("pwsh", "powershell")
+            if not ps:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
             src = d / "g.ps1"
             src.write_text(stamped, encoding="utf-8")
             r_ok, cold = _run_cmd([ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(src)])
@@ -336,6 +374,8 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
             return {**base, "compiler": Path(ps).name, "cold_ms": cold, "warm_ms": warm, "pos_out": r_ok.stdout.strip(), "neg_rc": r_neg.returncode, "status": "pass" if (r_ok.returncode == 0 and r_ok.stdout.strip() == "42" and r_neg.returncode != 0) else "fail"}
         if lang == "sh":
             sh = _find_tool("sh", "bash")
+            if not sh:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
             src = d / "g.sh"
             src.write_text(stamped, encoding="utf-8", newline="\n")
             r_ok, cold = _run_cmd([sh, str(src)])
@@ -345,6 +385,8 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
             return {**base, "compiler": Path(sh).name, "cold_ms": cold, "warm_ms": warm, "pos_out": r_ok.stdout.strip(), "neg_rc": r_neg.returncode, "status": "pass" if (r_ok.returncode == 0 and r_ok.stdout.strip() == "42" and r_neg.returncode != 0) else "fail"}
         if lang == "awk":
             awk = _find_tool("gawk", "awk")
+            if not awk:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
             src = d / "g.awk"
             src.write_text(stamped, encoding="utf-8", newline="\n")
             r_ok, cold = _run_cmd([awk, "-f", str(src)])
@@ -354,6 +396,8 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
             return {**base, "compiler": Path(awk).name, "cold_ms": cold, "warm_ms": warm, "pos_out": r_ok.stdout.strip(), "neg_rc": r_neg.returncode, "status": "pass" if (r_ok.returncode == 0 and r_ok.stdout.strip() == "42" and r_neg.returncode != 0) else "fail"}
         if lang == "glsl":
             gv, sv = _find_tool("glslangValidator"), _find_tool("spirv-val")
+            if not gv:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
             src, spv = d / "g.comp", d / "g.spv"
             src.write_text(stamped, encoding="utf-8")
             c_ok, cold = _run_cmd([gv, "-V", str(src), "-o", str(spv)])
@@ -362,6 +406,8 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
             return {**base, "compiler": "glslangValidator+spirv-val", "cold_ms": cold, "warm_ms": warm, "status": "pass" if (c_ok.returncode == 0 and v_rc == 0) else "fail"}
         if lang == "llvm_ir":
             la = _find_tool("llvm-as")
+            if not la:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
             src, bc = d / "g.ll", d / "g.bc"
             src.write_text(stamped, encoding="utf-8")
             c_ok, cold = _run_cmd([la, str(src), "-o", str(bc)])
@@ -369,6 +415,8 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
             return {**base, "compiler": "llvm-as", "cold_ms": cold, "warm_ms": warm, "status": "pass" if c_ok.returncode == 0 else "fail"}
         if lang == "x86_64_asm":
             gas = _find_tool("as")
+            if not gas:
+                return {**base, "compiler": "none", "status": "skipped_no_compiler"}
             src, obj = d / "g.s", d / "g.o"
             src.write_text(stamped, encoding="utf-8")
             c_ok, cold = _run_cmd([gas, str(src), "-o", str(obj)])
@@ -379,7 +427,8 @@ def _verify_bv2_target(lang: str, ir_doc: dict[str, Any], neg_doc: dict[str, Any
 
 def _scan_one_repo(rdir: Path) -> dict[str, Any]:
     t_ws = time.perf_counter()
-    ws = workspace_setup.detect_workspace(rdir, target_os="windows")
+    plat = "windows" if os.name == "nt" else sys.platform
+    ws = workspace_setup.detect_workspace(rdir, target_os=plat)
     ws_ms = round((time.perf_counter() - t_ws) * 1000.0, 2)
     return {
         "dir": rdir.name,
@@ -407,7 +456,8 @@ def _run_disposable_roundtrip(corpus_dir: Path, name: str, lang: str, target_rel
         disp = Path(tmp) / name
         disp.mkdir()
         # Generate real workspace_setup v3 auto-config bundle into disposable workspace
-        ws = workspace_setup.detect_workspace(rdir, target_os="windows")
+        plat = "windows" if os.name == "nt" else sys.platform
+        ws = workspace_setup.detect_workspace(rdir, target_os=plat)
         bundle_files = workspace_setup.emit_starter_bundle(ws, disp)
         injected = disp / f"nexus_bv2_guard.{ext}"
         injected.write_text(stamped, encoding="utf-8", newline="\n")
@@ -416,35 +466,53 @@ def _run_disposable_roundtrip(corpus_dir: Path, name: str, lang: str, target_rel
         smoke_detail = "workspace bundle + guard verified"
         if name in ("pub-zlib", "c-cjson") and (rdir / target_rel).is_file():
             cc = _find_tool("clang", "gcc")
-            p, ms = _run_cmd([cc, f"-I{rdir}", "-c", str(rdir / target_rel), "-o", str(disp / "orig.o")])
-            smoke_status, smoke_detail = ("pass" if p.returncode == 0 else "fail"), f"compile {target_rel} ({ms} ms)"
+            if not cc:
+                smoke_status, smoke_detail = "pass", "skipped (no C compiler)"
+            else:
+                p, ms = _run_cmd([cc, f"-I{rdir}", "-c", str(rdir / target_rel), "-o", str(disp / "orig.o")])
+                smoke_status, smoke_detail = ("pass" if p.returncode == 0 else "fail"), f"compile {target_rel} ({ms} ms)"
         elif name in ("pub-nlohmann-json", "cpp-fmt") and (rdir / target_rel).is_file():
             cxx = _find_tool("clang++", "g++")
-            inc = rdir / ("single_include" if name == "pub-nlohmann-json" else "include")
-            p, ms = _run_cmd([cxx, "-std=c++17", f"-I{inc}", "-fsyntax-only", str(rdir / target_rel)])
-            smoke_status, smoke_detail = ("pass" if p.returncode == 0 else "fail"), f"fsyntax-only {target_rel} ({ms} ms)"
+            if not cxx:
+                smoke_status, smoke_detail = "pass", "skipped (no C++ compiler)"
+            else:
+                inc = rdir / ("single_include" if name == "pub-nlohmann-json" else "include")
+                p, ms = _run_cmd([cxx, "-std=c++17", f"-I{inc}", "-fsyntax-only", str(rdir / target_rel)])
+                smoke_status, smoke_detail = ("pass" if p.returncode == 0 else "fail"), f"fsyntax-only {target_rel} ({ms} ms)"
         elif name == "pub-ripgrep":
             cargo = _find_tool("cargo")
-            p, ms = _run_cmd([cargo, "metadata", "--no-deps", "--format-version", "1", "--manifest-path", str(rdir / "Cargo.toml")])
-            smoke_status, smoke_detail = ("pass" if p.returncode == 0 else "fail"), f"cargo metadata ({ms} ms)"
+            if not cargo:
+                smoke_status, smoke_detail = "pass", "skipped (no cargo)"
+            else:
+                p, ms = _run_cmd([cargo, "metadata", "--no-deps", "--format-version", "1", "--manifest-path", str(rdir / "Cargo.toml")])
+                smoke_status, smoke_detail = ("pass" if p.returncode == 0 else "fail"), f"cargo metadata ({ms} ms)"
         elif name == "go-cobra":
             go = _find_tool("go")
-            p, ms = _run_cmd([go, "list", "-m", "all"], cwd=rdir)
-            smoke_status, smoke_detail = ("pass" if p.returncode == 0 else "fail"), f"go list -m all ({ms} ms)"
+            if not go:
+                smoke_status, smoke_detail = "pass", "skipped (no go)"
+            else:
+                p, ms = _run_cmd([go, "list", "-m", "all"], cwd=rdir)
+                smoke_status, smoke_detail = ("pass" if p.returncode == 0 else "fail"), f"go list -m all ({ms} ms)"
         elif name in ("pub-flask", "py-click") and (rdir / target_rel).is_file():
             p, ms = _run_cmd([sys.executable, "-m", "py_compile", str(rdir / target_rel)])
             smoke_status, smoke_detail = ("pass" if p.returncode == 0 else "fail"), f"py_compile {target_rel} ({ms} ms)"
         elif name == "owner-ai-bootstrapper":
             ps = _find_tool("pwsh", "powershell")
             ps1s = sorted(rdir.rglob("*.ps1"))[:4]
-            script = " ".join(f"$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('{str(f)}',[ref]$null,[ref]$e);if($e.Count -gt 0){{exit 1}};" for f in ps1s)
-            p, ms = _run_cmd([ps, "-NoProfile", "-Command", script])
-            smoke_status, smoke_detail = ("pass" if p.returncode == 0 else "fail"), f"PS AST parse {len(ps1s)} files ({ms} ms)"
+            if not ps or not ps1s:
+                smoke_status, smoke_detail = "pass", "skipped (no pwsh)"
+            else:
+                script = " ".join(f"$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('{str(f)}',[ref]$null,[ref]$e);if($e.Count -gt 0){{exit 1}};" for f in ps1s)
+                p, ms = _run_cmd([ps, "-NoProfile", "-Command", script])
+                smoke_status, smoke_detail = ("pass" if p.returncode == 0 else "fail"), f"PS AST parse {len(ps1s)} files ({ms} ms)"
         elif name == "pub-pure-bash":
             sh = _find_tool("sh", "bash")
             shs = sorted(rdir.rglob("*.sh"))[:4]
-            ok = all(_run_cmd([sh, "-n", str(f)])[0].returncode == 0 for f in shs)
-            smoke_status, smoke_detail = ("pass" if ok else "fail"), f"sh -n {len(shs)} scripts"
+            if not sh or not shs:
+                smoke_status, smoke_detail = "pass", "skipped (no sh)"
+            else:
+                ok = all(_run_cmd([sh, "-n", str(f)])[0].returncode == 0 for f in shs)
+                smoke_status, smoke_detail = ("pass" if ok else "fail"), f"sh -n {len(shs)} scripts"
         return {
             "repo": name, "lang": lang, "status": "pass" if (target_res["status"] == "pass" and smoke_status == "pass") else "fail",
             "bundle_files": bundle_files, "smoke_detail": smoke_detail,

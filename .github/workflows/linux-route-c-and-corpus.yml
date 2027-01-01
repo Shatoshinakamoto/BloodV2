@@ -1,0 +1,93 @@
+name: linux-route-c-and-corpus
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev, main]
+    paths:
+      - "tools/bv2emit/**"
+      - "schemas/**"
+      - ".github/workflows/linux-route-c-and-corpus.yml"
+  pull_request:
+    paths:
+      - "tools/bv2emit/**"
+      - "schemas/**"
+      - ".github/workflows/linux-route-c-and-corpus.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  linux-bv2-corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install Linux verification tools (glslang, spirv-tools, gawk, sqlite3, llvm, clang)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang gawk sqlite3 glslang-tools spirv-tools llvm binutils
+
+      - name: Verify HistoryTest chain on Linux ext4
+        run: python3 scripts/history_test.py verify
+
+      - name: Run bv2emit unit tests on Linux
+        working-directory: tools/bv2emit
+        run: python3 -m unittest discover -s . -p "test_*.py" -v
+
+      - name: Shallow-clone Linux cross-OS corpus slice (incl. Windows-NTFS-failed repos)
+        run: |
+          mkdir -p "$RUNNER_TEMP/corpus"
+          clone_repo() {
+            name="$1"; url="$2"
+            git clone --depth 1 --single-branch "$url" "$RUNNER_TEMP/corpus/$name" || echo "::warning::clone failed for $name"
+          }
+          clone_repo pub-zlib https://github.com/madler/zlib.git
+          clone_repo c-cjson https://github.com/DaveGamble/cJSON.git
+          clone_repo pub-nlohmann-json https://github.com/nlohmann/json.git
+          clone_repo cpp-fmt https://github.com/fmtlib/fmt.git
+          clone_repo pub-ripgrep https://github.com/BurntSushi/ripgrep.git
+          clone_repo go-cobra https://github.com/spf13/cobra.git
+          clone_repo pub-flask https://github.com/pallets/flask.git
+          clone_repo py-click https://github.com/pallets/click.git
+          clone_repo pub-zod https://github.com/colinhacks/zod.git
+          clone_repo pub-pure-bash https://github.com/dylanaraps/pure-bash-bible.git
+          clone_repo pub-gson https://github.com/google/gson.git
+          clone_repo owner-ai-bootstrapper https://github.com/Shatoshinakamoto/AI-Agent-Bootstrapper-v1.git
+          clone_repo owner-kernelpatch https://github.com/Shatoshinakamoto/KernelPatch.git
+          clone_repo pub-onetrueawk https://github.com/onetrueawk/awk.git
+          clone_repo pub-llm-c https://github.com/karpathy/llm.c.git
+          # Repos that FAILED checkout on Windows NTFS (`?` and `>` in filenames):
+          clone_repo ntfs-fail-gleam-wisp https://github.com/lpil/wisp.git
+          clone_repo ntfs-fail-fth-stm8ef https://github.com/TG9541/stm8ef.git
+          ls -la "$RUNNER_TEMP/corpus/ntfs-fail-gleam-wisp/test" || true
+          ls -la "$RUNNER_TEMP/corpus/ntfs-fail-fth-stm8ef/lib" || true
+
+      - name: Run BloodV2 Wave 2 harness on Linux ext4
+        run: |
+          python3 tools/bv2emit/run_corpus_wave2.py "$RUNNER_TEMP/corpus" \
+            --summary-md "$RUNNER_TEMP/LINUX-CORPUS-SUMMARY.md" \
+            --citations-md "$RUNNER_TEMP/LINUX-CORPUS-CITATIONS.md" | tee "$RUNNER_TEMP/linux-wave2-result.json"
+
+      - name: Verify Linux workspace_setup emits ftl-ts beta hint
+        run: |
+          python3 -c "import json, pathlib, sys; sys.path.insert(0, 'tools/bv2emit'); import workspace_setup; c = workspace_setup.detect_workspace(pathlib.Path('$RUNNER_TEMP/corpus/pub-zod'), target_os='linux'); print(json.dumps(c['tier0_inner_checks'], indent=2)); assert any('ftl-ts' in x for x in c['tier0_inner_checks'])"
+
+      - name: Upload Linux corpus artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-route-c-corpus-report
+          path: |
+            ${{ runner.temp }}/LINUX-CORPUS-SUMMARY.md
+            ${{ runner.temp }}/LINUX-CORPUS-CITATIONS.md
+            ${{ runner.temp }}/linux-wave2-result.json
