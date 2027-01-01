@@ -27,7 +27,7 @@ Selective clean-room sync of security, Windows path hygiene, sharding, and IR sa
 | `#14646` (`b38695c`) | Object/DWARF NUL C-string, `SecId`, and Mach-O reloc bounds | `bv2_ir_v2.{check_no_nul_cstr,check_valid_section_id,check_macho_reloc_addr}` | Rejects NUL/invalid UTF-8, out-of-bounds `SecId`, and Mach-O `r_address` bit 31 (`R_SCATTERED`) |
 | `#14792` (`3014b34`) | `wasm32`-safe scalar `f16` integer compares & NaN test | `bv2_ir_v2.{f16_bits_is_nan,eval_f16_icmp_cmp,emit_wat_f16_is_nan_i16}` | Pure integer binary16 magnitude/ordered-key lowering avoiding `fcmp half` hangs on Clang 21/22 `wasm32` |
 
-Upstream sync window extended: `c90b6a8875f0 -> 89c3c313f967` (`#14671`, `#14678`, `#14566`, `#14529`, `#14664`) and **Wave N6 `89c3c313f967 -> 11193cbb1ecf`** (145 commits inspected: **12 Ported**, **3 Already-solved**, **130 Skipped**).
+Upstream sync window extended: `c90b6a8875f0 -> 89c3c313f967` (`#14671`, `#14678`, `#14566`, `#14529`, `#14664`), **Wave N6 `89c3c313f967 -> 11193cbb1ecf`** (145 commits inspected: **12 Ported**, **3 Already-solved**, **130 Skipped**), and **Wave N7 `11193cbb1ecf -> c2173f48e1cd`** (14 commits inspected: **0 Ported**, **0 Already-solved**, **14 Skipped**).
 
 ## Wave N6 Commit Ledger (`89c3c313f967..11193cbb1ecf`, 145 commits)
 
@@ -180,6 +180,27 @@ Every commit in `anomalyco/blood` `89c3c313f967..11193cbb1ecf` (ordered oldest �
 | 143 | `dbdcf51` | `#14714` | Skipped | `feat(backend): add NVPTX64 PTX backend and bb target wiring` — large GPU backend; `bv2_ir_v2.TARGETS` stays locked to the 20 canonical `bv2emit.LANGS`. |
 | 144 | `ceeee0d` | `#14888` | Skipped | `fix(xml): return Truncated at exact token cap EOF in decl open` — `pkg/xml` streaming parser; not in `bv2emit`. |
 | 145 | `11193cb` | `#14897` | Skipped | `fix(md): fix NUL flanking, autolink underscore, and task HTML` — `pkg/md` CommonMark/GFM renderer; not in `bv2emit`. |
+
+## Wave N7 Commit Ledger (`11193cbb1ecf..c2173f48e1cd`, 14 commits)
+
+Every commit in `anomalyco/blood` `11193cbb1ecf329e4c3cfb259618ed3c4a784b20..c2173f48e1cdabf6508a928214dd072fcaa9b00d` (ordered oldest → newest) is classified below. No `.py` files in `tools/bv2emit/` were modified in Wave N7 (zero applicable emitter/IR/parser/security/Windows fixes; anti-bloat rule respected).
+
+| # | Commit | PR | Status | Subject & Concise Technical Reason |
+|---:|---|---|---|---|
+| 001 | `a8d8948` | `#14919` | Skipped | `fix(query): fall back to eager hint read when ReadView is full` — `compiler/query` `std.rt.read_map_register_view` fallback on POSIX `ReadView` slot exhaustion; `bv2emit` has no `ReadView` mmap slot table. |
+| 002 | `9c9ea7b` | `#14920` | Skipped | `refactor(linker/macho): reuse std.bytes.cmp and Vec.sort_by` — native Mach-O linker internal refactor; not in `bv2emit`. |
+| 003 | `699523e` | `#14824` | Skipped | `docs(terminal): expand README with API, host loop, and env vars` — docs-only edit to `pkg/terminal/README.md`; not in `bv2emit`. |
+| 004 | `667bf2d` | `#14407` | Skipped | `fix(ui/linux): frame Wayland scroll axes, v120, and X11 6/7` — `pkg/ui/linux` Wayland/X11 scroll-axis framing, `wl_seat` v8 `axis_value120`, and terminal-phase inbox latch; not in `bv2emit`. |
+| 005 | `1aab51b` | `#14882` | Skipped | `fix(bdev/ci): credit namespace changes in lint ratchet-diff` — `apps/bdev/ci/ratchet_diff.blood` namespace-rename diff crediting consuming `blood lint --json`; not in `bv2emit`. |
+| 006 | `cd919fe` | `#14885` | Skipped | `perf(drive): mmap memo-verified std.sources on warm builds` — `compiler/drive` + `std/bind` sealed-sysroot `mmap`/`ReadView` memo reuse and `u64`-overflow-clamped `bind.reader_for_len`; `bv2emit` uses arbitrary-precision Python ints, has no `ReadView`/memo sysroot cache, and `slsa_provenance_v1.py` already enforces `O_NOFOLLOW`, `os.fstat`, `_same_file_identity`, and bounded chunk reads (a `0o222` writable-bit refusal would break normal workspace files). |
+| 007 | `3f78514` | `#14928` | Skipped | `refactor(linker/core,elf): reuse std.bytes and Vec.sort_by` — `linker/core` ICF and `linker/elf` section-classification internal refactor; not in `bv2emit`. |
+| 008 | `d27e776` | `#14935` | Skipped | `refactor(query): drop redundant dag_pair guard and test helper` — `compiler/query` DAG frontier cleanup and test helper dedup; not in `bv2emit`. |
+| 009 | `a9175ac` | `#14922` | Skipped | `refactor(eval): move test-only helpers to fixtures_tests` — `compiler/eval` test-only helper relocation; not in `bv2emit`. |
+| 010 | `ae1815b` | `#14543` | Skipped | `feat(ui.desktop): add Windows CredentialHost.Live backend` — `pkg/ui/desktop` Win32 Credential Manager (`advapi32` `CredReadW`/`CredWriteW`/`CredDeleteW`) backend; `bv2emit` has no credential or keychain store. |
+| 011 | `cecd1a3` | `#14929` | Skipped | `refactor(linker/wasm): mark internal abi items priv` — visibility narrowing (`pub` -> `priv`) in `linker/wasm/abi.blood`; `bv2emit` emits text WAT only. |
+| 012 | `079c077` | `#14916` | Skipped | `feat(http.server): use SocketAddr in Config and BoundAddr` — `pkg/http/server` IPv6/dual-stack `SocketAddr` and `v6_only`; `bv2emit` has no HTTP server. |
+| 013 | `7677ba0` | `#14896` | Skipped | `perf(check): borrow Target signatures via TargetSig handle` — `compiler/check` `TargetSig` handle borrowing optimization to cut `blood.Sig` clones; not in `bv2emit`. |
+| 014 | `c2173f4` | `#14936` | Skipped | `feat(prove): preserve inductive unsigned loop upper bounds` — `compiler/prove/domain/loops/upper.blood` BIR inductive loop-bounds prover; `bv2emit` enforces explicit fuel bounds (`MAX_FUEL = 1_000_000`) and has no BIR prover (consistent with Wave N6 `#14823`/`#14860`/`#14899`). |
 
 ## New Modules
 
