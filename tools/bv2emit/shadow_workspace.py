@@ -80,21 +80,60 @@ def _safe_child(root: Path, rel: str) -> Path:
     return cand
 
 
-def init_workspace(source_repo: Path, workspace_dir: Path, *, target_lang: str, target_os: str | None = None) -> dict[str, Any]:
+AUTO_LANG_PRIORITY: tuple[tuple[str, str], ...] = (
+    ("kernel", "c_freestanding"),
+    ("rust", "rust"),
+    ("go", "go"),
+    ("js_ts", "ts"),
+    ("python", "python"),
+    ("c_cpp", "c"),
+    ("jvm", "java"),
+    ("dotnet", "csharp"),
+    ("zig", "zig"),
+    ("powershell", "powershell"),
+    ("shell", "sh"),
+    ("awk", "awk"),
+    ("sql", "sql"),
+    ("shaders", "glsl"),
+    ("wgsl", "wgsl"),
+    ("wasm_wat", "wat"),
+    ("llvm_ir", "llvm_ir"),
+    ("asm", "x86_64_asm"),
+)
+
+
+def infer_target_lang(detected: dict[str, Any]) -> str:
+    """Auto-select a `bv2emit` target from `workspace_setup.detect_workspace` output."""
+    primary = set(detected.get("primary_ecosystems", []))
+    ext_counts = detected.get("extension_counts", {})
+    if "c_cpp" in primary and any(ext_counts.get(e, 0) > 0 for e in (".cpp", ".cc", ".cxx", ".hpp")):
+        if "kernel" not in primary and "rust" not in primary and "go" not in primary:
+            return "cpp"
+    for eco, lang in AUTO_LANG_PRIORITY:
+        if eco in primary:
+            return lang
+    raise ValueError(
+        f"could not auto-infer a bv2emit target from primary_ecosystems={sorted(primary)}; pass --lang explicitly"
+    )
+
+
+def init_workspace(source_repo: Path, workspace_dir: Path, *, target_lang: str = "auto", target_os: str | None = None) -> dict[str, Any]:
     """Create a dedicated non-destructive conversion workspace mirroring `source_repo`."""
-    if target_lang not in bv2emit.LANGS:
-        raise ValueError(f"unsupported target_lang: {target_lang!r}")
     src = source_repo.resolve()
     if not src.is_dir() or source_repo.is_symlink():
         raise ValueError("source_repo must be a non-symlink directory")
     if workspace_dir.exists() and workspace_dir.is_symlink():
         raise ValueError("workspace_dir must not be a symlink")
 
+    detected = workspace_setup.detect_workspace(src, target_os=target_os)
+    resolved_lang = infer_target_lang(detected) if target_lang == "auto" else target_lang
+    if resolved_lang not in bv2emit.LANGS:
+        raise ValueError(f"unsupported target_lang: {resolved_lang!r}")
+
     ws_root = workspace_dir.resolve()
     for sub in ("src_bv2", "generated", "exports", "config", "traces"):
         (ws_root / sub).mkdir(parents=True, exist_ok=True)
 
-    detected = workspace_setup.detect_workspace(src, target_os=target_os)
     bundle_files = workspace_setup.emit_starter_bundle(detected, ws_root / "config")
 
     starter_name = "nexus_guard.bv2"
@@ -102,12 +141,13 @@ def init_workspace(source_repo: Path, workspace_dir: Path, *, target_lang: str, 
     if not starter_path.exists():
         starter_path.write_text(DEFAULT_STARTER_BV2, encoding="utf-8", newline="\n")
 
-    ext = LANG_EXT[target_lang]
+    ext = LANG_EXT[resolved_lang]
     manifest = {
         "schema": "bloodv2.shadow-workspace.v1",
         "source_repo": str(src),
         "source_commit": _git_head(src),
-        "target_lang": target_lang,
+        "target_lang": resolved_lang,
+        "target_lang_auto_inferred": target_lang == "auto",
         "primary_ecosystems": detected["primary_ecosystems"],
         "config_bundle_files": bundle_files,
         "opaque_cache_triggers": detected["opaque_cache_triggers"],
@@ -236,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
     p_init = sub.add_parser("init", help="Create a non-destructive dedicated .bv2 conversion workspace")
     p_init.add_argument("source_repo", type=Path)
     p_init.add_argument("workspace_dir", type=Path)
-    p_init.add_argument("--lang", required=True, choices=bv2emit.LANGS)
+    p_init.add_argument("--lang", default="auto", choices=("auto", *bv2emit.LANGS))
 
     p_st = sub.add_parser("status", help="Detect source-repo commit drift & hand-edited export drift")
     p_st.add_argument("workspace_dir", type=Path)

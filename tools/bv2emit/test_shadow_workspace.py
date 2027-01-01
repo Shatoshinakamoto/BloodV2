@@ -20,8 +20,10 @@ class ShadowWorkspaceTests(unittest.TestCase):
             (src / "app.py").write_text("print('orig')\n", encoding="utf-8")
             ws = root / "my-py-app-bv2"
 
-            manifest = shadow_workspace.init_workspace(src, ws, target_lang="python")
+            manifest = shadow_workspace.init_workspace(src, ws)
             self.assertEqual(manifest["schema"], "bloodv2.shadow-workspace.v1")
+            self.assertEqual(manifest["target_lang"], "python")
+            self.assertTrue(manifest["target_lang_auto_inferred"])
             self.assertTrue((ws / "config" / "nexus-workspace.json").is_file())
             self.assertTrue((ws / "src_bv2" / "nexus_guard.bv2").is_file())
 

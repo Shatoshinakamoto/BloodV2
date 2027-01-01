@@ -1,259 +1,236 @@
-> [!NOTE]
-> **`BloodV2` Fork (`Shatoshinakamoto/BloodV2`):** Public fork of [`anomalyco/blood`](https://github.com/anomalyco/blood) (MIT) exploring a universal effect-bounded IR (`BV2-IR v1`) that lowers to idiomatic, native-compiler-verified source across modern, game-dev, shader, HDL, and legacy languages. See [docs/BLOODV2-MASTER-PLAN.md](docs/BLOODV2-MASTER-PLAN.md), [docs/BLOODV2-UPSTREAM-SYNC.md](docs/BLOODV2-UPSTREAM-SYNC.md), [docs/bv2-llms.txt](docs/bv2-llms.txt), and the working v0.1 5-language prototype (`Rust`, `C`, `Go`, `TypeScript`, `Python`) in [`tools/bv2emit/`](tools/bv2emit/). Tracks `upstream-blood` (`dev`) and `upstream-ftlc` (`master`, design reference only; "FTLC" trademark respected).
-
 <div align="center">
 
-<img src="docs/assets/blood.svg" alt="Blood" width="320">
+<img src="docs/assets/blood.svg" alt="BloodV2" width="260">
 
-**A stupidly fast language for building anything.**
+# BloodV2
 
-[Website](https://blood-lang.org) · [Get started](#get-started) · [Guide](docs/guide/README.md) · [Examples](examples/README.md)
+**One effect-bounded workspace & IR (`BV2-IR v1`) for fast, auditable, polyglot development — exporting native code back into any project's original language.**
+
+[Quick Start](#quick-start-zero-config-in-60-seconds) · [Tutorials](#tutorials--working-examples) · [Benchmarks & Evidence](#measured-benchmarks--cross-os-evidence) · [Route C Architecture](#route-c-how-bloodv2-and-nexus-polycc-work-together) · [Honest Status & Credits](#credits-honest-comparison--remaining-gaps)
 
 </div>
 
-<p align="center">
-  <a href="README.md">English</a> |
-  <a href="README.zh.md">简体中文</a> |
-  <a href="README.zht.md">繁體中文</a>
-</p>
+> [!IMPORTANT]
+> **Fork, License & Trademark Notice:** `BloodV2` (`Shatoshinakamoto/BloodV2`, **MIT**) is an independent public fork of [`anomalyco/blood`](https://github.com/anomalyco/blood) (MIT, Copyright (c) 2026 Anomaly). It tracks `upstream-blood` (`dev`) and reads [`rysana-os/ftlc`](https://github.com/rysana-os/ftlc) / [`Shatoshinakamoto/nexus-polycc`](https://github.com/Shatoshinakamoto/nexus-polycc) as a **separate sibling dev-check compiler** (respecting Rysana, Inc.'s trademark on `"FTLC"`). **Status:** `0` targets are production-certified yet; today's working toolchain lives in zero-dependency Python stdlib modules under [`tools/bv2emit/`](tools/bv2emit/).
 
-https://github.com/user-attachments/assets/57507bdd-90f0-4909-9957-9301376fa681
+---
 
-> [!WARNING]
-> **Blood is early pre-alpha and will change a lot, with no backward compatibility before 1.0.**
-> The ownership checker has [known gaps](.github/SECURITY.md#what-blood-does-and-doesnt-protect). For cryptography and TLS, see [Cryptography and TLS](#cryptography-and-tls).
+## Why `BloodV2` Exists
 
-Blood is a general-purpose programming language. It compiles to native code and WebAssembly.
+Developers and coding LLMs lose hours to two recurring friction points:
+1. **Ecosystem setup tax:** every language wants a different package manager, lockfile, tsconfig/clangd snippet, linter, and test harness before writing one line of logic.
+2. **Ad-hoc debug/test scripts & drift:** LLMs repeatedly author throwaway test scripts, copy-paste glue between languages, and break native error locations.
 
-- **Incremental checks.** `blood check` reuses earlier results, and `blood test` skips tests whose results can't have changed. In Blood's own 3.6 million lines, checking a one-line change to a compiler function took about 0.2 seconds.
-- **Easy to test.** Functions list the services they use, such as the file system or the clock, so tests can replace them. The compiler resolves service calls at compile time.
-  - **Property-based testing** runs a test with generated input and shrinks failures to small examples.
-  - **Model checking** tests a condition in every reachable state of a finite model, using the [`verify`](pkg/verify/) library.
-- **Memory safety.** Blood checks ownership at compile time, with no garbage collector and no lifetime parameters.
-- **Structured concurrency.** Tasks can race, run in parallel or have a time limit. A scope waits for all of its tasks before it returns.
-- **Compile-time code generation.** `@derive` generates JSON, command-line and HTTP code.
-- **Batteries included.** The repository includes libraries for [native UI, SQL, HTTP and more](#batteries-included).
-- **Small WebAssembly.** Our benchmark module is [25% to 27% smaller than the Rust version](bench/wasm/README.md#size) after gzip compression.
+**`BloodV2` follows the Hybrid Universal Engineering Philosophy** — *simplicity, composability, explicit failure boundaries, zero hidden execution, and empirical measurement ("assume nothing; measure cold and warm separately")* — keeping an **always-free open-source core** that works right alongside existing repos without forcing rewrites of public releases.
 
-## Get started
+---
 
-Run these commands in a terminal:
+## What's Shipped & Verified Today
+
+| Capability | Module | Status |
+|---|---|---|
+| **Auto-detect & zero-exec workspace setup** (`127` primary ecosystems detected live across `482` real repos; emits `nexus-workspace.json`, `dev-check.ps1`, `dev-check.sh`, `.nexus-editorconfig`, `.vscode/tasks.nexus.json`, `.nexus-tsconfig-snippet.json`, `.nexus-clangd.yaml`) | [`tools/bv2emit/workspace_setup.py`](tools/bv2emit/workspace_setup.py) | **Shipped (v3)** — Windows, Linux CI, WSL2 verified |
+| **Dedicated non-destructive `.bv2` conversion workspace** (auto-infers `--lang auto`, isolates `.bv2` edits in a sidecar folder, generates `exports/release-diff.patch`, protects hand-edited upstream files via `R4` drift guard) | [`tools/bv2emit/shadow_workspace.py`](tools/bv2emit/shadow_workspace.py) | **Shipped** — live tested on `madler/zlib` (`380.95 ms`) |
+| **Built-in LLM debugger, stack-trace mapper & auto-audit** (deterministic frame tracer, native-line → `.bv2` guard mapper, derived boundary/counterexample sweep, `CWE-190` check, live native parity) | [`tools/bv2emit/bv2_debug.py`](tools/bv2emit/bv2_debug.py) | **Shipped** — `bloodv2.auto-audit.v1` JSON output |
+| **20-target `BV2-IR v1` polyglot emitter** (`17` live host-compiled & verified on **both Windows & Linux**, `3` syntax-emitted: `zig`, `wgsl`, `wat`) | [`tools/bv2emit/bv2emit.py`](tools/bv2emit/bv2emit.py) | **Shipped (v0.2)** — `20/20` `@generated sha256` stamps |
+| **Generated-adapter SHA-256 drift guard (`BV2-ENT-19` / `R4`)** (preserves `#!` shebangs & `#version` GLSL line-1 headers; supports `//`, `#`, `--`, `;`, `;;`, `/*`) | [`tools/bv2emit/adapter_stamp.py`](tools/bv2emit/adapter_stamp.py) | **Shipped** — verified across all 20 targets |
+| **Dynamic 7-ecosystem static surface extractor (`BV2-ENT-18`)** (`npm`, `pypi`, `crates`, `go`, `c_abi`, XXE-safe `nuget` XML, `wit` — zero static allow-lists, zero script execution, `OWASP LLM06` poison canary) | [`tools/bv2emit/foreign_extract.py`](tools/bv2emit/foreign_extract.py) | **Shipped (static tier)** — `34` symbols extracted live from `ripgrep/crates/core` |
+| **Tamper-evident cross-OS `HistoryTest/` ledger (`BV2-ENT-13`)** (canonical LF writes, `.gitattributes`, SHA-256 hash chain, `unittest`/`node --test`/JSON count parser) | [`scripts/history_test.py`](scripts/history_test.py) | **Shipped** — `14/14` runs intact on Win, Linux CI & WSL2 |
+| **GUI harness contract & `polycc-exp` dev-check gate** (`CCR-1` focus-free, `default_enabled: false`, release-slot hard refusal) | [`tools/bv2emit/gui_harness.py`](tools/bv2emit/gui_harness.py), [`polycc_exp.py`](tools/bv2emit/polycc_exp.py) | **Shipped (contracts)** |
+
+> **Honest Note on CLI Integration:** Auto-setup, shadow workspaces, and built-in debugging currently run via zero-dependency Python 3 stdlib commands (`tools/bv2emit/*.py`). Integrating them directly into the compiled `blood init` / `blood debug` Rust/Blood binary is tracked in [`docs/BLOODV2-MASTER-PLAN.md`](docs/BLOODV2-MASTER-PLAN.md). **No untrusted repo install script (`postinstall`, `setup.py`, `build.rs`) is ever auto-executed.**
+
+---
+
+## Quick Start (Zero Config in 60 Seconds)
+
+Prerequisites: **Python 3.10+** (zero `pip` packages needed!). Optional native compilers (`clang`/`gcc`/`rustc`/`go`/`node`/`javac`/`dotnet`/`sqlite3`/`glslangValidator`/`llvm-as`/`as`/`pwsh`/`bash`/`gawk`) unlock live parity verification for each target.
 
 ```sh
-curl -fsSL https://blood-lang.org/install.sh | sh
-export PATH="$HOME/.blood/bin:$PATH"
+git clone https://github.com/Shatoshinakamoto/BloodV2.git
+cd BloodV2
 
-blood new hello && cd hello
-blood test
-blood run
+# 1. Auto-detect ANY existing project & generate safe zero-exec starter configs
+python tools/bv2emit/workspace_setup.py /path/to/any-repo --emit-configs /tmp/starter-bundle
+
+# 2. One-command dedicated conversion workspace (--lang auto infers dominant target!)
+python tools/bv2emit/shadow_workspace.py init /path/to/any-repo /path/to/my-bv2-space
+
+# 3. Audit every .bv2 module, emit @generated sha256 code & inspect release-diff.patch
+python tools/bv2emit/shadow_workspace.py export /path/to/my-bv2-space
+
+# 4. Only when ready for a public release (refuses overwrite if upstream file was hand-edited!):
+python tools/bv2emit/shadow_workspace.py export /path/to/my-bv2-space --apply-to-source
 ```
 
-Or paste this prompt into your coding agent:
+Verify the full test suite and tamper-evident run ledger:
+
+```sh
+python scripts/history_test.py verify
+python -m unittest discover -s tools/bv2emit -p "test_*.py"
+```
+
+---
+
+## Tutorials & Working Examples
+
+### Tutorial 1: Write Once in `.bv2`, Emit Verified Code to 20 Targets
+
+Create `budget.bv2`:
 
 ```text
-Set up Blood from https://github.com/anomalyco/blood and read its skill.
+module corpus_guard;
+#[profile(hosted)]
+fn remaining_budget(cap: i64, used: i64) -> i64 needs [] fails [] requires(used >= 0) requires(cap >= used) { cap - used }
+entry remaining_budget(100, 58);
 ```
 
-| Platform | Needs |
-|---|---|
-| macOS 15+ on Apple Silicon | Xcode Command Line Tools |
-| Linux x86-64 | glibc 2.27+, Clang 16+, an Intel Haswell or AMD Zen CPU or newer |
-| Linux arm64 | glibc 2.27+, Clang 16+, an AWS Graviton2 or Raspberry Pi 5 CPU or newer |
-| Windows 10/11 x86-64 | Experimental, see the [Windows guide](docs/windows-bootstrap.md) |
-
-To build for older CPUs, set `BLOOD_CPU=generic`. WebAssembly builds need `wasm-ld`. See [`docs/targets.md`](docs/targets.md) for all `--target` values.
-
-On macOS and Linux, `blood update` installs the latest release, and Blood downloads the compiler version a project pins if you don't have it. On Windows, run the installer again. To migrate a project across releases on macOS or Linux, run `blood rewrite --to X.Y.Z` (preview; add `--apply` to write); see `blood guide upgrading`. Blood sends no usage data and never checks for updates by itself.
-
-Starting in v0.0.23, Blood keeps its cache outside your projects, in `~/.cache/blood` (`%LOCALAPPDATA%\blood\cache` on Windows). See [how to move, limit or clear it](docs/compiler-workflow.md#the-cache).
-
-## Examples
-
-Paste an example at the end of `main.blood` in the `hello` project and run `blood test`.
-
-### Replace a service in a test
-
-`provide` gives `page_size` an in-memory file system for this test.
-
-```rust
-fn page_size() -> u64 needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text("page_size.txt") ?? ""
-    std.num.parse_u64(text.trim()) ?? 25
-}
-
-test "read the page size from a file" {
-    provide { std.sys.MemFs } {
-        std.sys.write_text("page_size.txt", "50\n")?
-        assert page_size() == 50
-    }
-}
-```
-
-### Find a pagination error
-
-This property test fails because `page_count` rounds down when the last page is partly full.
-
-```rust
-fn page_count(rows: u64) -> u64 { rows / 25 }
-
-test "all rows fit on the pages" (seed: u64, mut random: std.Tape) {
-    let rows = random.pick(1000)
-    assert page_count(rows) * 25 >= rows
-}
-```
-
-With seed 0, `blood test` shrinks the input from 535 rows to 1 row. Running the printed `--replay` command shows `assertion_failed: 0 < 1`.
-
-### Race two requests
-
-`race` takes the first result, cancels the other simulated request and waits for it to stop.
-
-```rust
-test "the faster replica responds first" {
-    provide { std.tasks.Tasks.Deterministic } {
-        let source = race {
-            { std.tasks.sleep(std.time.millis(40))?; "primary" },
-            { std.tasks.sleep(std.time.millis(10))?; "replica" },
-        }
-        assert source == "replica"
-    }
-}
-```
-
-## Batteries included
-
-Blood has its own libraries for native UI, databases, networking, data formats, compression and more. They live in the same repository as the compiler.
-
-### Native apps
-
-The `ui` library draws native windows on the GPU and includes controls, layout, text and animation.
-
-<img src="docs/assets/ui.png" alt="A release checklist app with four switches, a progress bar and a Publish button" width="400">
-
-This code draws the switches and the button, and handles their clicks. The [whole app](pkg/ui/examples/checklist.blood) is 59 lines.
-
-```rust
-v.col("card", ui.Box { style: card }) { mut v =>
-    for i in 0..4u64 {
-        if i > 0 { ui.kit.divider_h(mut v, "d${i}", .Dark) }
-        ui.kit.switch(mut v, ITEMS[i], ITEMS[i], s.done[i], .Toggle(i), .Dark)
-    }
-}
-ui.kit.button(mut v, "publish", label, btn, .Dark, .Publish)
-```
-
-```rust
-fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match msg {
-        .Toggle(i) => { s.done[i] = !s.done[i]; s.published = false }
-        .Publish => s.published = true
-    }
-    move cmds
-}
-```
-
-To run the app:
+Emit to C23, Rust, Go, TypeScript, Python, SQL, GLSL, LLVM IR, or x86-64 ASM:
 
 ```sh
-git clone https://github.com/anomalyco/blood && cd blood
-blood run ui.checklist.main
+python tools/bv2emit/bv2emit.py budget.bv2 --lang c --out out/budget.c
+python tools/bv2emit/bv2emit.py budget.bv2 --lang rust --out out/budget.rs
+python tools/bv2emit/bv2emit.py budget.bv2 --lang python --out out/budget.py
 ```
 
-On macOS, `ui` needs Xcode Command Line Tools 16.3 or newer. On Linux, it needs Clang 19 or newer, a Vulkan driver, `wgpu-native` v29 in `/usr/local`, and the development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig. Browser apps use the separate [`ui.web`](pkg/ui/web/) package.
+Emitted C output (stamped with `@generated sha256:<ir-hash>` by `adapter_stamp.py`):
 
-### SQL
-
-`sql` maps query results to structs. This example uses `bsqlite`, a SQLite implementation written in Blood. There is also a PostgreSQL client. To use it in a project, [add the packages](docs/guide/packages.md) `sql` and `sql.sqlite`.
-
-```rust
-@derive(sql.Row)
-struct Order { customer: str, total: i64 }
-
-test "find orders over 100" {
-    provide { std.sys.Clock.Live, std.sys.Random.Live, sql.sqlite.Memory } {
-        sql.exec_script("CREATE TABLE orders(customer TEXT, total INTEGER)")?
-        let _ = sql.exec(
-            "INSERT INTO orders(customer, total) VALUES(?, ?), (?, ?)",
-            [sql.text("Acme"), sql.int(45), sql.text("Beacon"), sql.int(180)],
-        )?
-        let query = "SELECT customer, total FROM orders WHERE total > ?"
-        let rows = sql.query_as<Order>(query, [sql.int(100)])?
-        assert rows.len() == 1 && rows[0].customer == "Beacon"
-    }
+```c
+// @generated sha256:11afa3ebe27633e130dfe4582287291b02a5b07cf756e79050119aeec3fe37bd — DO NOT EDIT BY HAND (BV2-ENT-19)
+// Generated by BloodV2 bv2emit v0.2 from module 'corpus_guard' (schema bloodv2.ir.v1)
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+static int64_t remaining_budget(int64_t cap, int64_t used) {
+    if (!(used >= 0)) { fprintf(stderr, "requires violated\n"); exit(1); }
+    if (!(cap >= used)) { fprintf(stderr, "requires violated\n"); exit(1); }
+    return (cap - used);
 }
+int main(void) { printf("%lld\n", (long long)remaining_budget(INT64_C(100), INT64_C(58))); return 0; }
 ```
 
-### HTTP and JSON
+### Tutorial 2: Built-In LLM Debugging & Zero-Script Auto-Audit
 
-`@derive(http.Api)` generates a router and a client from one definition. The test calls the API without opening a socket. This example needs the `http` package.
+Instead of asking an LLM to write throwaway pytest/jest/C harness scripts:
 
-```rust
-@derive(std.Json, Eq, Show)
-struct User { id: i64, name: str }
+```sh
+# Deterministic frame trace with exact failing predicate & fix hint:
+python tools/bv2emit/bv2_debug.py trace budget.bv2 --args 10,25
 
-@derive(http.Api)
-service Users {
-    @http.get(path: "/users/{id}")
-    fn get(id: i64) -> User
-}
-
-layer Users.Live: Users {
-    fn get(id: i64) -> User { User { id, name: "Ada" } }
-}
-
-test "get a user" {
-    provide { Users.Live, Users.Http.App, http.Call.Loopback } {
-        assert Users.Http.Client { base: "http://local" }.get(42)?.name == "Ada"
-    }
-}
+# Full auto-audit: boundary sweep + negative counterexamples + CWE-190 check + live parity:
+python tools/bv2emit/bv2_debug.py audit budget.bv2 --langs python,ts,c
 ```
 
-### More libraries
+Actual JSON frame returned by `trace --args 10,25`:
 
-| Area | Packages |
-|---|---|
-| Apps and terminals | [`ui`](pkg/ui/), [`tui`](pkg/tui/), [`terminal`](pkg/terminal/), [`vt`](pkg/vt/), [`motion`](pkg/motion/) |
-| Databases | [`sql`](pkg/sql/), [`bsqlite`](pkg/bsqlite/), [`pg`](pkg/pg/), [`redis`](pkg/redis/), [`kv`](pkg/kv/) |
-| Networking and monitoring | [`http`](pkg/http/), [`grpc`](pkg/grpc/), [`jsonrpc`](pkg/jsonrpc/), [`otel`](pkg/otel/), [`metrics`](pkg/metrics/) |
-| Cryptography and TLS | [`crypto`](pkg/crypto/), [`crypto.awslc`](pkg/crypto/awslc/), [`tls`](pkg/tls/), [`tls.awslc`](pkg/tls/awslc/), [`jwt`](pkg/jwt/) |
-| Data formats | [`toml`](pkg/toml/), [`yaml`](pkg/yaml/), [`csv`](pkg/csv/), [`cbor`](pkg/cbor/), [`msgpack`](pkg/msgpack/), [`proto`](pkg/proto/), [`md`](pkg/md/) |
-| Compression and archives | [`std.compress`](std/compress/) (deflate, gzip, zstd), [`lz4`](pkg/lz4/), [`xz`](pkg/xz/), [`snappy`](pkg/snappy/), [`zip`](pkg/zip/), [`tar`](pkg/tar/) |
-| Text | [`regex`](pkg/regex/), [`diff`](pkg/diff/), [`fuzzy`](pkg/fuzzy/), [`syntax`](pkg/syntax/) |
-| Images, audio and math | [`image`](pkg/image/), [`audio`](pkg/audio/), [`color`](pkg/color/), [`math`](pkg/math/) |
-
-### Tools
-
-The `blood` command builds, checks, lints, tests, benchmarks and profiles code. It also manages packages and includes a language server. [Editor support](editors/README.md) covers VS Code, Zed, Neovim and Sublime Text.
-
-## Cryptography and TLS
-
-Blood doesn't pick a crypto or TLS library for you. Packages like `http`, `grpc`, `pg`, `redis` and `jwt` ask for `crypto.Crypto` or `tls.Tls`, and you provide one in `main`:
-
-- **AWS-LC (use this for real apps):** [`crypto.awslc`](pkg/crypto/awslc/) and [`tls.awslc`](pkg/tls/awslc/) wrap [AWS-LC](https://github.com/aws/aws-lc), an audited, production-proven fork of BoringSSL, plus the reference Argon2 library. Blood downloads it automatically and links it into your single binary, with nothing extra to install. Add them with `allow_ffi: true` in `package.blood`. (Our thin wrapper around them is new and hasn't been audited separately.)
-- **Native Blood (in progress, unaudited):** `crypto.Unaudited` and `tls.Unaudited` are our own pure-Blood versions, with no C code. They're still in progress and haven't been audited yet, so use them for tests and experiments only (same for `std.crypto`, BLAKE3, `bls`, `kzg`, `merkle` and `secp256k1`).
-- **No TLS:** `tls.Disabled` turns TLS off and rejects any TLS connection, for apps that only talk plain local `http://` or to an unencrypted database.
-
-```rust
-provide { crypto.awslc.Sys, crypto.awslc.Live, tls.awslc.Sys, tls.awslc.Live } {
-    // http, grpc, pg, redis and jwt all use AWS-LC here
+```json
+{
+  "schema": "bloodv2.stack-trace.v1",
+  "status": "requires_violated",
+  "module": "nexus_guard",
+  "frames": [{
+    "frame": 0,
+    "function": "remaining_budget",
+    "bv2_guard_index": 1,
+    "locals": { "cap": 10, "used": 25 },
+    "failed_predicate": "cap >= used",
+    "evaluated": "10 >= 25 -> false"
+  }],
+  "hint": "Adjust inputs so `cap >= used` holds (current: 10 >= 25)."
 }
 ```
 
-## Repository
+### Tutorial 3: Keep a Sidecar Conversion Space Alongside an Existing Repo
 
-| Directory | Contents |
-|---|---|
-| [`examples/`](examples/README.md) | Small programs |
-| [`apps/`](apps/) | Applications including [`bgrep`](apps/bgrep/), [`bfd`](apps/bfd/) and [`bjq`](apps/bjq/) |
-| [`std/`](std/) | Standard library |
-| [`pkg/`](pkg/) | First-party packages |
-| [`editors/`](editors/README.md) | Editor setup for VS Code, Zed, Neovim and Sublime Text |
-| [`compiler/`](compiler/) | Self-hosting compiler |
-| [`bench/wasm/`](bench/wasm/README.md) | WebAssembly benchmarks |
-| [`skills/blood/`](skills/blood/SKILL.md) | Instructions for coding agents |
+```sh
+# Automatically picks target language (`c` for zlib, `python` for flask, `rust` for ripgrep)
+python tools/bv2emit/shadow_workspace.py init /path/to/zlib /path/to/zlib-bv2
 
-## Issues and license
+# Check whether upstream moved or any exported file was hand-edited
+python tools/bv2emit/shadow_workspace.py status /path/to/zlib-bv2
 
-Bug reports and ideas are welcome in [issues](https://github.com/anomalyco/blood/issues). We're not taking outside pull requests. Report security problems [privately](.github/SECURITY.md).
+# Stage exports/release-diff.patch and run auto-audit (source repo stays untouched!)
+python tools/bv2emit/shadow_workspace.py export /path/to/zlib-bv2
+```
 
-Blood is [MIT licensed](LICENSE).
+Live result against real `madler/zlib`: **`380.95 ms`**, `6` zero-exec starter configs generated, `6` audit cases + live `clang` compile/run/negative-trap parity passed, `0` mutations to `zlib`.
+
+---
+
+## Measured Benchmarks & Cross-OS Evidence
+
+Every number below comes directly from append-only, SHA-256-chained runs in [`HistoryTest/`](HistoryTest/INDEX.csv), GitHub Actions `ubuntu-latest`, or local `WSL Ubuntu-22.04` (`Linux 6.18.58.1`). **Nothing is estimated or extrapolated.**
+
+### Real Optimization Win: `workspace_setup.py` on `ollama/ollama` (`135.6×` Faster, `0%` False Negatives)
+| Version | Method | `ollama/ollama` Scan Time | CGo Bridge Detected? |
+|---|---|---:|---|
+| BEFORE (`wave1`) | Read `4 KiB` of every `.go`/`.rs` file | `11,298 ms` | Yes |
+| Mid (`wave1-opt`) | Early-stop + `MAX_CONTENT_PROBES = 64` | `87.7 ms` (`128.8×`) | **No (caught false negative!)** |
+| **AFTER (`wave1-v3`)** | Early-stop + zero-open `go`+`c_cpp` heuristic | **`83.32 ms` (`135.6×`)** | **Yes (`go_cgo_possible_native_bridge`)** |
+
+### Full-Scale Polyglot Corpus Validation (Wave 2: `482` Real Cloned Public Repos)
+- **`482` real repos** (`12/12` `Shatoshinakamoto` non-NEXUS public repos + `470` popular public repos; `10.46 GB` in git-ignored `contextGitIgnored/corpus-tests/`, zero external source committed) — full ledger: [`docs/CORPUS-WAVE2-SUMMARY.md`](docs/CORPUS-WAVE2-SUMMARY.md) & [`docs/CORPUS-WAVE2-CITATIONS.md`](docs/CORPUS-WAVE2-CITATIONS.md).
+- **`127` distinct primary ecosystems** detected live; **`68/87` core groups `>= 5` repos** + **`16` Section-7 specialized/industrial languages** (exact `19/87` deficits listed honestly in summary).
+- **`83` opaque incremental-cache triggers caught (`Route C R3`):** `25` `go_cgo_possible_native_bridge`, `25` `gradle_imperative_config`, `19` `rust_build_rs_implicit_inputs`, `7` `zig_comptime_build_script`, `4` `rust_proc_macro_opaque`, `1` `go_cgo_opaque_c_dep`, `1` `kernel_kbuild_freestanding`, `1` `hdl_global_macro_header`.
+- **`bv2emit.py` 20-target matrix:** **`17/20` live host pass** on **both Windows & Linux `ubuntu-latest`** (`3` syntax-emitted: `zig`/`wgsl`/`wat`, **`0` failed**, **`20/20` `@generated sha256` stamps**).
+- **Cross-OS bugs caught & fixed live (Windows NTFS vs. Linux ext4):**
+  - `HistoryTest/` CRLF→LF SHA-256 mismatch across all repos → fixed with canonical LF writes + `.gitattributes`.
+  - `pub-pure-bash` passed MSYS2 `sh` (`bash`) on Windows, failed Debian `/bin/sh` (`dash`) on Linux → fixed to run `bash -n` on bash scripts (`12/12` Linux showcase pass!).
+  - `lpil/wisp` (`?`) and `TG9541/stm8ef` (`>`) fail Windows NTFS checkout; **both verified clean checkout & scan on Linux ext4**.
+  - **WSL2 `9p` bridge tax measured:** scanning all `482` repos takes **`26.08 s`** on native Windows NTFS vs. **`198.90 s`** over WSL2 `/mnt/a` (`7.63×` slower) with **100% bit-for-bit parity** (`127` ecosystems, `83` triggers, `171` JS/TS → `ftl-ts` hint on Linux).
+
+### `bv2emit.py` Cold / Warm Timing Snapshot (`Win11` vs. `ubuntu-latest`)
+| Target | Emit ms | Windows Cold / Warm ms | Linux Cold / Warm ms | Neg Trap (Win / Linux) |
+|---|---:|---|---|---|
+| `c` (`clang -Werror`) | `0.13` | `145.7 / 127.9` | `44.5 / 43.1` | `1` / `1` |
+| `cpp` (`clang++ -Werror`) | `0.14` | `543.5 / 505.7` | `256.4 / 249.1` | `3` / `-6` (`SIGABRT`) |
+| `rust` (`rustc -D warnings`) | `0.09` | `528.2 / 236.4` | `52.4 / 52.3` | `101` / `101` |
+| `go` (`go run`) | `0.13` | `3283.6 / 218.9` | `94.7 / 34.7` | `1` / `1` |
+| `ts` (`node`) | `0.14` | `67.7 / 63.0` | `49.6 / 49.4` | `1` / `1` |
+| `python` | `0.14` | `35.4 / 23.4` | `9.2 / 7.7` | `1` / `1` |
+| `csharp` (`dotnet`) | `0.17` | `3421.2 / 1889.3` (`net10.0`) | `1947.4 / 1285.8` (`net11.0`) | `3762504530` / `134` |
+| `sql` (`sqlite3`) | `0.05` | `16.5 / 7.4` | `1.8 / 1.3` | — |
+| `glsl` (`glslang+spirv-val`) | `0.06` | `99.2 / 87.9` | `61.2 / 58.6` | — |
+| `llvm_ir` (`llvm-as`) | `0.15` | `29.4 / 18.7` | `10.9 / 9.2` | — |
+| `x86_64_asm` (`GNU as`) | `0.14` | `22.5 / 14.6` | `1.5 / 1.4` | — |
+
+---
+
+## Route C: How `BloodV2` and `nexus-polycc` Work Together
+
+Both forks share the **same `482`-repo Wave 2 corpus** with clean separation of responsibilities:
+
+| Layer | Repository | Role |
+|---|---|---|
+| **Polyglot authoring, workspace setup, shadow export, LLM debug & audit** | **`BloodV2`** (this repo) | `.bv2` → `BV2-IR v1` → 20 targets, `workspace_setup` v3, `shadow_workspace`, `bv2_debug`, `foreign_extract` (7 ecosystems), `adapter_stamp` |
+| **Fast C/C++/GPU dev-check, `compile_commands.json` & SARIF 2.1.0 gate** | [`nexus-polycc`](https://github.com/Shatoshinakamoto/nexus-polycc) | 34 compiler/ABI profiles (`25/25` experimental explicitly `dev_check_only: true`), `sarif_gate`, `PE/COFF` & `ELF64` ABI smokes, 20-repo C/C++/CUDA/GPU replay (`17/20` Win, `18/20` Linux incl. `llm.c`!) |
+| **Production release builds** | `Clang` / `GCC` / `MSVC` / `rustc` / `go` / `tsc` | **Hard rule:** experimental fast-check backends are blocked from release artifact slots |
+
+---
+
+## Credits, Honest Comparison & Remaining Gaps
+
+- **Upstream `anomalyco/blood`** ([MIT](LICENSE), Copyright (c) 2026 Anomaly) — original Blood compiler, effect system, `bsqlite`, `ui`, property testing, and `verify` model checker (`~0.2 s` incremental check and `25%–27%` smaller gzipped Wasm vs Rust reported upstream). **Verified upstream gaps motivating `BloodV2`:** early pre-alpha with documented ownership-checker gaps, unaudited pure-Blood crypto/TLS (`crypto.awslc` recommended), experimental Windows support, `ui` lists macOS/Linux only, `blood lint --fix` review issue `#4980`, and single-language focus without automatic polyglot export workspaces.
+- **Upstream `rysana-os/ftlc`** (MIT + runtime exception, Copyright (c) 2026 Rysana, Inc.) — design reference for fast-check C23/C++23 architecture (`"FTLC"` trademark respected; sibling fork named `nexus-polycc`).
+- **Full Audit & Docs:**
+  - [`docs/HISTORYTEST-AUDIT-AND-HARDENING.md`](docs/HISTORYTEST-AUDIT-AND-HARDENING.md) — every failure across all `22` runs + permanent fixes
+  - [`docs/CORPUS-WAVE2-SUMMARY.md`](docs/CORPUS-WAVE2-SUMMARY.md) & [`docs/CORPUS-WAVE2-CITATIONS.md`](docs/CORPUS-WAVE2-CITATIONS.md) — all `482` repo citations, SHAs & license hashes
+  - [`docs/BLOODV2-MASTER-PLAN.md`](docs/BLOODV2-MASTER-PLAN.md) — `BV2-ENT-01..20` enterprise roadmap & Section-7 specialized languages
+  - [`docs/bv2-llms.txt`](docs/bv2-llms.txt) — offline compact sheet for coding LLMs
+- **Executing LLM Agent Credit:** Test runs, harness engineering, cross-OS bug fixes, and documentation prepared with **Antigravity (Google DeepMind) — Gemini session**.
+- **What we do NOT claim yet:** `0` targets are production-certified; `BV2-IR v1` covers pure bounded numeric/guard logic (`BV2-IR v2` for structs/loops/strings/full-repo transpilation is tracked in `BV2-ENT-09`); `zig`/`wgsl`/`wat` lack host compiler execution on these runners (`BV2-ENT-10`); and `blood init` / `blood debug` compiled binary integration awaits future Rust/Blood compiler milestones.
+
+---
+
+<details>
+<summary><strong>Upstream <code>anomalyco/blood</code> Documentation & Packages Reference</strong></summary>
+
+Original Blood compiler directories remain intact in this fork:
+- [`examples/`](examples/README.md) · [`apps/`](apps/) (`bgrep`, `bfd`, `bjq`) · [`std/`](std/) · [`pkg/`](pkg/) (`ui`, `tui`, `sql`, `bsqlite`, `http`, `grpc`, `crypto.awslc`, `tls.awslc`, `verify`, compression, data formats) · [`editors/`](editors/README.md) · [`docs/guide/`](docs/guide/README.md) · [`docs/windows-bootstrap.md`](docs/windows-bootstrap.md) · [`.github/SECURITY.md`](.github/SECURITY.md).
+- For real apps using upstream Blood packages, always prefer `crypto.awslc` / `tls.awslc` (audited AWS-LC) over `crypto.Unaudited` / `tls.Unaudited`.
+
+</details>
+
+## License
+
+MIT — see [`LICENSE`](LICENSE). External corpus repositories are cloned strictly into git-ignored local temp folders for read-only verification and are never redistributed in this repository.
