@@ -22,6 +22,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
 
@@ -250,6 +251,100 @@ EXACT_MARKER_MAP, EXT_ECO_MARKER_MAP = _build_marker_maps()
 CONFIG_FORMAT_EXTS = frozenset((".toml", ".yaml", ".yml", ".json", ".xml", ".ini", ".csv", ".tsv", ".md"))
 
 
+def path_has_control_byte(path: str | Path) -> bool:
+    """Return True if `path` contains an ASCII control char (`0x00..=0x1f` or `0x7f`) (#14711)."""
+    text = str(path)
+    for ch in text:
+        cp = ord(ch)
+        if cp < 0x20 or cp == 0x7F:
+            return True
+    return False
+
+
+def _next_segment_span(text: str, start: int, seps: str) -> tuple[int, int] | None:
+    """Return `(seg_start, seg_end)` for the next non-empty path segment (#14695)."""
+    n = len(text)
+    i = start
+    while i < n and text[i] in seps:
+        i += 1
+    if i >= n:
+        return None
+    j = i
+    while j < n and text[j] not in seps:
+        j += 1
+    return (i, j)
+
+
+def _win_root_end(text: str) -> int:
+    """Return byte/char index immediately after a non-verbatim Windows root prefix (#14695)."""
+    n = len(text)
+    if n >= 2 and text[0].isascii() and text[0].isalpha() and text[1] == ":":
+        if n >= 3 and text[2] in ("\\", "/"):
+            return 3
+        return 2
+    if n >= 2 and text[0] in ("\\", "/") and text[1] in ("\\", "/"):
+        # UNC prefix: skip `\\server\share\` (or `\\server\share`)
+        s1 = _next_segment_span(text, 2, "\\/")
+        if s1 is None:
+            return n
+        s2 = _next_segment_span(text, s1[1], "\\/")
+        if s2 is None:
+            return s1[1]
+        end = s2[1]
+        while end < n and text[end] in ("\\", "/"):
+            end += 1
+        return end
+    if n >= 1 and text[0] in ("\\", "/"):
+        return 1
+    return 0
+
+
+def has_parent_segment_in(path: str | Path, flavor: str = "posix") -> bool:
+    """Detect exact `..` parent segments on a single shared segment-span scanner (#14695).
+
+    - `posix`: splits strictly on `/` only.
+    - `windows`: strict verbatim `\\\\?\\` paths scan literal `\\` only across the full path;
+      other Windows paths skip the root prefix and scan both `/` and `\\`.
+    """
+    text = str(path)
+    if flavor == "posix":
+        pos = 0
+        seps = "/"
+    elif flavor == "windows":
+        if text.startswith("\\\\?\\"):
+            pos = 0
+            seps = "\\"
+        else:
+            pos = _win_root_end(text)
+            seps = "\\/"
+    else:
+        raise ValueError(f"unsupported path flavor: {flavor!r}")
+    while True:
+        span = _next_segment_span(text, pos, seps)
+        if span is None:
+            return False
+        s, e = span
+        if e - s == 2 and text[s:e] == "..":
+            return True
+        pos = e
+
+
+def check_manifest_rel_path(rel: str | Path, label: str = "manifest path") -> str:
+    """Validate a lexical relative manifest/cache path (#14497, #14695, #14711, CWE-22)."""
+    if not isinstance(rel, (str, Path)):
+        raise ValueError(f"invalid {label}: expected path string (CWE-22)")
+    text = str(rel)
+    if not text:
+        raise ValueError(f"unsafe empty {label} (CWE-22)")
+    if path_has_control_byte(text):
+        raise ValueError(f"unsafe control byte in {label}: {text!r} (CWE-22)")
+    if text.startswith(("/", "\\")) or _DRIVE_PREFIX_RE.match(text):
+        raise ValueError(f"unsafe rooted/drive {label}: {text!r} (CWE-22)")
+    if has_parent_segment_in(text, "windows"):
+        raise ValueError(f"unsafe traversal in {label}: {text!r} (CWE-22)")
+    return text
+
+
 def is_bare_drive_prefix(raw: str | Path) -> bool:
     """Return True for Windows bare drive prefixes like 'C:' or 'A:' (#14329)."""
     return bool(_BARE_DRIVE_RE.fullmatch(str(raw)))
@@ -264,8 +359,11 @@ def normalize_drive_root(raw: str | Path) -> str:
 
 
 def safe_join_path(base: str | Path, *parts: str) -> Path | PurePath:
-    """Join relative segments onto `base` without Windows bare drive-prefix collapse (#14329, CWE-22)."""
-    base_str = normalize_drive_root(base)
+    """Join relative segments onto `base` without Windows bare drive-prefix collapse (#14329, #14695, #14711, CWE-22)."""
+    base_raw = str(base)
+    if path_has_control_byte(base_raw):
+        raise ValueError(f"unsafe control byte in base path: {base_raw!r} (CWE-22)")
+    base_str = normalize_drive_root(base_raw)
     out: Path | PurePath = (
         PureWindowsPath(base_str)
         if _DRIVE_PREFIX_RE.match(base_str) and os.name != "nt"
@@ -274,13 +372,80 @@ def safe_join_path(base: str | Path, *parts: str) -> Path | PurePath:
     for part in parts:
         if not isinstance(part, str) or not part:
             raise ValueError(f"unsafe empty path part: {part!r} (CWE-22)")
+        if path_has_control_byte(part):
+            raise ValueError(f"unsafe control byte in path part: {part!r} (CWE-22)")
         if part.startswith(("/", "\\")) or _DRIVE_PREFIX_RE.match(part):
             raise ValueError(f"unsafe rooted/drive path part: {part!r} (CWE-22)")
-        segs = part.replace("\\", "/").split("/")
-        if ".." in segs:
+        if has_parent_segment_in(part, "windows"):
             raise ValueError(f"unsafe traversal path part: {part!r} (CWE-22)")
+        segs = part.replace("\\", "/").split("/")
         out = out.joinpath(*[s for s in segs if s and s != "."])
     return out
+
+
+def _supports_posix_file_mode() -> bool:
+    """True on POSIX hosts supporting `os.fchmod` mode preservation/enforcement (#14673, #14781)."""
+    return os.name != "nt" and hasattr(os, "fchmod")
+
+
+def write_atomic(
+    path: str | Path,
+    data: bytes,
+    *,
+    file_mode: int | None = None,
+) -> Path:
+    """Atomically replace `path` preserving existing regular-file `0o777` mode (#14673, #14781, #14857).
+
+    - Refuses ASCII control bytes in `path` (CWE-22) and symlink/reparse targets (CWE-59).
+    - Refuses existing non-regular targets (directories, FIFOs, devices).
+    - On POSIX, stages temp file at `0o600`, applies `file_mode` (or preserved `st_mode & 0o777`,
+      stripping `0o7000`, defaulting to `0o644` for new files or `st_mode == 0`) via `os.fchmod`
+      before `os.replace`.
+    - On Windows, skips POSIX `fchmod` (new/replaced files inherit parent ACL).
+    """
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise ValueError(f"write_atomic expects bytes, got {type(data).__name__}")
+    raw_path = str(path)
+    if not raw_path or path_has_control_byte(raw_path):
+        raise ValueError(f"unsafe write_atomic target path: {raw_path!r} (CWE-22)")
+    if file_mode is not None:
+        if isinstance(file_mode, bool) or not isinstance(file_mode, int) or not (0 <= file_mode <= 0o777):
+            raise ValueError(f"invalid file_mode: {file_mode!r} (expected 0..0o777)")
+
+    target = Path(normalize_drive_root(raw_path))
+    refuse_if_symlink(target, "write_atomic target")
+
+    target_mode: int = 0o644 if file_mode is None else file_mode
+    try:
+        st = os.lstat(target)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"refusing non-regular write_atomic target: {target} (CWE-59)")
+        if file_mode is None and _supports_posix_file_mode():
+            existing = stat.S_IMODE(st.st_mode) & 0o777
+            target_mode = existing if existing != 0 else 0o644
+
+    parent = target.parent
+    if not parent.is_dir():
+        raise FileNotFoundError(f"parent directory does not exist: {parent}")
+
+    fd, tmp_name = tempfile.mkstemp(dir=parent, prefix=".bv2tmp_", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(bytes(data))
+            fh.flush()
+            if _supports_posix_file_mode():
+                os.fchmod(fh.fileno(), target_mode)
+        os.replace(tmp_name, target)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+    return target
 
 
 def is_symlink_or_reparse(path: str | Path) -> bool:

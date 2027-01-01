@@ -106,14 +106,9 @@ def _git_head(repo: Path) -> str:
 
 
 def _safe_child(root: Path, rel: str) -> Path:
-    if not isinstance(rel, str) or not rel:
-        raise ValueError(f"unsafe relative path: {rel!r} (CWE-22)")
-    if rel.startswith(("/", "\\")) or workspace_setup.is_bare_drive_prefix(rel):
-        raise ValueError(f"unsafe relative path: {rel!r} (CWE-22)")
+    workspace_setup.check_manifest_rel_path(rel, "relative path")
     if len(rel) >= 2 and rel[0].isalpha() and rel[1] == ":":
         raise ValueError(f"unsafe drive-qualified relative path: {rel!r} (CWE-22)")
-    if ".." in rel.replace("\\", "/").split("/"):
-        raise ValueError(f"unsafe relative path: {rel!r} (CWE-22)")
     norm_root = Path(workspace_setup.normalize_drive_root(root))
     workspace_setup.refuse_if_symlink(norm_root, "root")
     resolved_root = norm_root.resolve()

@@ -23,10 +23,14 @@ import json
 import os
 import re
 import sys
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+try:
+    from . import workspace_setup as _workspace_setup
+except ImportError:
+    import workspace_setup as _workspace_setup
 
 DEFAULT_ENABLED = False
 MAX_PROBE_TIMEOUT_S = 2.0
@@ -256,14 +260,11 @@ class Tier5CasIndex:
             sort_keys=True,
             indent=2,
         )
-        fd, tmp_name = tempfile.mkstemp(dir=self.cache_dir, prefix=".idx_", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(payload + "\n")
-            os.replace(tmp_name, self.index_path)
-        finally:
-            if os.path.exists(tmp_name):
-                os.unlink(tmp_name)
+        _workspace_setup.write_atomic(
+            self.index_path,
+            (payload + "\n").encode("utf-8"),
+            file_mode=0o600,
+        )
 
     def _blob_path(self, sha256_hex: str) -> Path:
         if not isinstance(sha256_hex, str) or not HEX64_RE.fullmatch(sha256_hex):
@@ -318,14 +319,7 @@ class Tier5CasIndex:
         evicted = self._evict_for(size)
         blob_path = self._blob_path(digest)
         blob_path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=blob_path.parent, prefix=".blob_", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(data)
-            os.replace(tmp_name, blob_path)
-        finally:
-            if os.path.exists(tmp_name):
-                os.unlink(tmp_name)
+        _workspace_setup.write_atomic(blob_path, data, file_mode=0o600)
 
         self._bytes_written_total += size
         self._entries[digest] = {

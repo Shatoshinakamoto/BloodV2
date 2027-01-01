@@ -239,7 +239,10 @@ class _Parser:
                     raise ParseError(f"unsupported attribute: {attr!r}")
                 self.expect_op("]")
             elif tok == ("IDENT", "fn"):
-                functions.append(self._parse_fn())
+                fn_doc = self._parse_fn()
+                if any(existing["name"] == fn_doc["name"] for existing in functions):
+                    raise ParseError(f"duplicate function declaration: {fn_doc['name']!r}")
+                functions.append(fn_doc)
             elif tok == ("IDENT", "entry"):
                 if entry is not None:
                     raise ParseError("duplicate entry declaration")
@@ -284,9 +287,13 @@ class _Parser:
         name = self.expect_ident("function")
         self.expect_op("(")
         params: list[dict[str, str]] = []
+        param_names: set[str] = set()
         if self.peek() != ("OP", ")"):
             while True:
                 pn = self.expect_ident("param")
+                if pn in param_names:
+                    raise ParseError(f"duplicate parameter {pn!r} in fn {name!r}")
+                param_names.add(pn)
                 self.expect_op(":")
                 ptype = self.expect_ident("param type")
                 if ptype != "i64":
@@ -346,6 +353,10 @@ def parse_bv2(source: str) -> dict[str, Any]:
     """Parse `.bv2` source text into a validated BV2-IR v1 dictionary."""
     # Strip optional Windows UTF-8 BOM (e.g. PowerShell 5.1 / Notepad saves).
     source = source.removeprefix("\ufeff")
+    for ch in source:
+        cp = ord(ch)
+        if (cp < 0x20 and ch not in ("\n", "\r", "\t")) or cp == 0x7F:
+            raise ParseError(f"forbidden ASCII control char U+{cp:04X} in .bv2 source")
     parser = _Parser(_tokenize(source))
     return parser.parse_module()
 

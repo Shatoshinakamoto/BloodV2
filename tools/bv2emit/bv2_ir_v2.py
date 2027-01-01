@@ -16,6 +16,14 @@ Selective clean-room parity from `anomalyco/blood`:
     emission (`unreachable` followed by clean block termination)
   - `#14664` (`c6a8054`): Deterministic content-addressed SHA-256 `blob_id` pack/verify helpers
     (`pack_bv2_ir_v2_bundle` / `unpack_bv2_ir_v2_bundle`) failing closed on 1-byte corruption
+  - `#13909` (`e3f285e`): `encode_json_str_with_options` supporting `escape_line_separators`,
+    `escape_controls_unicode`, and `escape_del`
+  - `#14769` (`ee377f2`): Reject ASCII DEL (`0x7F`) alongside C0 control chars in IR string guards
+  - `#14770` (`79653fa`): `is_valid_lane_bits` / `checked_lane_u64` / `checked_set_lane_u64`
+    enforcing power-of-two divisors of 64
+  - `#14783` (`951093e`): Reject duplicate enum names and duplicate constant names during validation
+  - `#14792` (`3014b34`): `wasm32`-safe scalar `f16` binary16 integer compares & NaN checks
+  - `#14646` (`b38695c`): `check_no_nul_cstr`, `check_valid_section_id`, and `check_macho_reloc_addr`
 
 Supports:
   - `struct` records (including 0-field unit structs per `#14671`)
@@ -216,7 +224,7 @@ def _validate_utf8_str(val: Any, label: str) -> str:
             raise ValueError(f"{label} contains forbidden NUL byte")
         if 0xD800 <= cp <= 0xDFFF:
             raise ValueError(f"{label} contains invalid UTF-16 surrogate")
-        if cp < 0x20 and ch not in ("\n", "\r", "\t"):
+        if (cp < 0x20 and ch not in ("\n", "\r", "\t")) or cp == 0x7F:
             raise ValueError(f"{label} contains forbidden control char U+{cp:04X}")
     return val
 
@@ -258,7 +266,7 @@ def _check_str_header_and_nul(text: str, label: str, *, strip_bom: bool = True) 
         cp = ord(ch)
         if 0xD800 <= cp <= 0xDFFF:
             raise ValueError(f"{label} contains invalid UTF-16 surrogate (#14678)")
-        if cp < 0x20 and ch not in ("\n", "\r", "\t"):
+        if (cp < 0x20 and ch not in ("\n", "\r", "\t")) or cp == 0x7F:
             raise ValueError(f"{label} contains forbidden control char U+{cp:04X} (#14678)")
     return text
 
@@ -334,10 +342,14 @@ def _validate_doc_dict(doc: dict[str, Any]) -> None:
     enums = doc.get("enums", [])
     if not isinstance(enums, list) or not enums:
         raise ValueError("enums must be a non-empty list")
+    enum_names: set[str] = set()
     for en in enums:
         if not isinstance(en, dict):
             raise ValueError("enum entry must be an object")
-        _check_ident(en.get("name"), "enum")
+        ename = _check_ident(en.get("name"), "enum")
+        if ename in enum_names:
+            raise ValueError(f"duplicate enum name: {ename!r} (#14783)")
+        enum_names.add(ename)
         variants = en.get("variants", [])
         if not isinstance(variants, list) or not variants or len(variants) > MAX_VARIANTS:
             raise ValueError(f"enum variants must have 1..{MAX_VARIANTS} entries")
@@ -361,10 +373,14 @@ def _validate_doc_dict(doc: dict[str, Any]) -> None:
         if active_v.get("payload_type") in ("i64", "u8", "u16"):
             _check_int(en.get("sample_payload"), f"enum.{en['name']}.sample_payload")
 
+    const_names: set[str] = set()
     for c in doc.get("constants", []):
         if not isinstance(c, dict):
             raise ValueError("constant entry must be an object")
-        _check_ident(c.get("name"), "constant")
+        cname = _check_ident(c.get("name"), "constant")
+        if cname in const_names:
+            raise ValueError(f"duplicate constant name: {cname!r} (#14783)")
+        const_names.add(cname)
         ctype = c.get("type")
         if ctype == "str":
             _validate_utf8_str(c.get("value"), f"constant.{c['name']}")
@@ -483,6 +499,170 @@ def emit_wat_abort_trap(
         f"          (local.set {latch_name} (i32.const 0))\n"
         f"          (unreachable))))"
     )
+
+
+def encode_json_str_with_options(
+    text: str,
+    *,
+    escape_line_separators: bool = False,
+    escape_controls_unicode: bool = False,
+    escape_del: bool = False,
+) -> str:
+    """#13909: JSON-encode `text` with optional U+2028/U+2029, C0 `\\u00xx`, and DEL escapes."""
+    if not isinstance(text, str):
+        raise ValueError(f"encode_json_str_with_options expects str, got {type(text).__name__}")
+    out: list[str] = ['"']
+    for ch in text:
+        cp = ord(ch)
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif cp < 0x20:
+            if escape_controls_unicode:
+                out.append(f"\\u{cp:04x}")
+            elif ch == "\b":
+                out.append("\\b")
+            elif ch == "\f":
+                out.append("\\f")
+            elif ch == "\n":
+                out.append("\\n")
+            elif ch == "\r":
+                out.append("\\r")
+            elif ch == "\t":
+                out.append("\\t")
+            else:
+                out.append(f"\\u{cp:04x}")
+        elif cp == 0x7F and escape_del:
+            out.append("\\u007f")
+        elif cp in (0x2028, 0x2029) and escape_line_separators:
+            out.append(f"\\u{cp:04x}")
+        elif 0xD800 <= cp <= 0xDFFF:
+            raise ValueError(f"invalid UTF-16 surrogate U+{cp:04X} in JSON string")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def is_valid_lane_bits(lane_bits: int) -> bool:
+    """#14770: True iff `lane_bits` is a power-of-two divisor of 64 (1, 2, 4, 8, 16, 32, 64)."""
+    if isinstance(lane_bits, bool) or not isinstance(lane_bits, int):
+        return False
+    return lane_bits != 0 and lane_bits <= 64 and (lane_bits & (lane_bits - 1)) == 0
+
+
+def checked_lane_u64(words: list[int] | tuple[int, ...], lane_bits: int, lane: int) -> int:
+    """#14770: read lane from a 256-bit (4 x u64) register; return 0 on invalid width/index."""
+    if len(words) != 4 or not is_valid_lane_bits(lane_bits):
+        return 0
+    if isinstance(lane, bool) or not isinstance(lane, int) or lane < 0:
+        return 0
+    off = lane * lane_bits
+    if off >= 256:
+        return 0
+    w = off // 64
+    sh = off % 64
+    mask = 0xFFFFFFFFFFFFFFFF if lane_bits == 64 else (1 << lane_bits) - 1
+    return (int(words[w]) >> sh) & mask
+
+
+def checked_set_lane_u64(
+    words: list[int] | tuple[int, ...],
+    lane_bits: int,
+    lane: int,
+    val: int,
+) -> list[int]:
+    """#14770: write lane inside a 256-bit (4 x u64) register; return copy unchanged if invalid."""
+    out = [int(x) & 0xFFFFFFFFFFFFFFFF for x in words]
+    if len(out) != 4 or not is_valid_lane_bits(lane_bits):
+        return out
+    if isinstance(lane, bool) or not isinstance(lane, int) or lane < 0:
+        return out
+    if isinstance(val, bool) or not isinstance(val, int):
+        return out
+    off = lane * lane_bits
+    if off >= 256:
+        return out
+    w = off // 64
+    sh = off % 64
+    mask = 0xFFFFFFFFFFFFFFFF if lane_bits == 64 else (1 << lane_bits) - 1
+    out[w] = (out[w] & ~(mask << sh)) | ((val & mask) << sh)
+    return out
+
+
+def check_no_nul_cstr(name: str, label: str = "symbol") -> str:
+    """#14646: reject NUL bytes and invalid UTF-8 surrogates in object/DWARF C-string names."""
+    if not isinstance(name, str):
+        raise ValueError(f"{label} must be a string (#14646)")
+    if "\x00" in name:
+        raise ValueError(f"{label} contains forbidden NUL byte (#14646)")
+    try:
+        name.encode("utf-8", errors="strict")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{label} is not valid UTF-8 (#14646): {exc}") from exc
+    return name
+
+
+def check_valid_section_id(sec_id: int, num_sections: int) -> int:
+    """#14646: validate 0-based object section index before mutating section tables."""
+    if isinstance(sec_id, bool) or not isinstance(sec_id, int):
+        raise ValueError(f"invalid section id: {sec_id!r} (#14646)")
+    if isinstance(num_sections, bool) or not isinstance(num_sections, int) or num_sections < 0:
+        raise ValueError(f"invalid num_sections: {num_sections!r} (#14646)")
+    if not (0 <= sec_id < num_sections):
+        raise ValueError(f"invalid section id {sec_id} for {num_sections} sections (#14646)")
+    return sec_id
+
+
+def check_macho_reloc_addr(addr: int) -> int:
+    """#14646: cap Mach-O `r_address` to non-negative signed 32-bit (reject bit 31 R_SCATTERED)."""
+    if isinstance(addr, bool) or not isinstance(addr, int):
+        raise ValueError(f"invalid Mach-O r_address: {addr!r} (#14646)")
+    if not (0 <= addr <= 0x7FFFFFFF):
+        raise ValueError(f"Mach-O r_address out of signed 31-bit bounds: {addr:#x} (#14646)")
+    return addr
+
+
+def _check_f16_bits(bits: int, label: str) -> int:
+    if isinstance(bits, bool) or not isinstance(bits, int) or not (0 <= bits <= 0xFFFF):
+        raise ValueError(f"{label} must be 16-bit integer 0..0xFFFF (#14792), got {bits!r}")
+    return bits
+
+
+def f16_bits_is_nan(bits: int) -> bool:
+    """#14792: pure integer binary16 NaN test avoiding `fcmp half` on `wasm32`."""
+    return (_check_f16_bits(bits, "f16_bits") & 0x7FFF) > 0x7C00
+
+
+def eval_f16_icmp_cmp(lhs_bits: int, rhs_bits: int, op: str) -> bool:
+    """#14792: lower scalar binary16 comparisons to integer arithmetic (no `fcmp half`)."""
+    a = _check_f16_bits(lhs_bits, "lhs_bits")
+    b = _check_f16_bits(rhs_bits, "rhs_bits")
+    if op not in ("eq", "ne", "lt", "le", "gt", "ge"):
+        raise ValueError(f"unsupported f16 comparison op: {op!r} (#14792)")
+    if (a & 0x7FFF) > 0x7C00 or (b & 0x7FFF) > 0x7C00:
+        return op == "ne"
+    ka = -(a & 0x7FFF) if (a & 0x8000) else (a & 0x7FFF)
+    kb = -(b & 0x7FFF) if (b & 0x8000) else (b & 0x7FFF)
+    if op == "eq":
+        return ka == kb
+    if op == "ne":
+        return ka != kb
+    if op == "lt":
+        return ka < kb
+    if op == "le":
+        return ka <= kb
+    if op == "gt":
+        return ka > kb
+    return ka >= kb
+
+
+def emit_wat_f16_is_nan_i16(val_local: str = "$x") -> str:
+    """#14792: emit `wasm32`-safe integer NaN check for a binary16 lane stored in an `i32` local."""
+    if not re.fullmatch(r"\$[a-z][a-z0-9_]{0,62}\Z", val_local):
+        raise ValueError(f"invalid WAT local name: {val_local!r}")
+    return f"(i32.gt_u (i32.and (local.get {val_local}) (i32.const 0x7fff)) (i32.const 0x7c00))"
 
 
 def canonical_ir_v2_bytes(doc: dict[str, Any] | bytes | bytearray | memoryview) -> bytes:
