@@ -26,6 +26,7 @@ Selective clean-room parity from `anomalyco/blood`:
   - `#14646` (`b38695c`): `check_no_nul_cstr`, `check_valid_section_id`, and `check_macho_reloc_addr`
   - `#14912` (`012adf0b`): reject duplicate JSON object keys in `parse_bv2_ir_v2_bytes` and `unpack_bv2_ir_v2_bundle`
   - `#15002` (`a6009670`): `check_macho_name16` rejecting NUL bytes and >16 UTF-8 byte Mach-O section/segment names
+  - `#15252` (`286d010d`): cap cumulative materialized constant initializer bytes (`MAX_CONST_INIT_BYTES`) on direct-dict validation (duplicate struct/enum/constant names already rejected)
 
 Supports:
   - `struct` records (including 0-field unit structs per `#14671`)
@@ -94,6 +95,7 @@ MAX_STR_LEN = 4096
 MAX_FIELDS = 32
 MAX_VARIANTS = 32
 MAX_IR_BYTES = 1_048_576
+MAX_CONST_INIT_BYTES = MAX_IR_BYTES
 MAX_BUNDLE_BYTES = 2 * 1_048_576
 
 UTF8_BOM_BYTES = b"\xef\xbb\xbf"
@@ -390,6 +392,7 @@ def _validate_doc_dict(doc: dict[str, Any]) -> None:
             _check_int(en.get("sample_payload"), f"enum.{en['name']}.sample_payload")
 
     const_names: set[str] = set()
+    const_init_bytes = 0
     for c in doc.get("constants", []):
         if not isinstance(c, dict):
             raise ValueError("constant entry must be an object")
@@ -399,16 +402,25 @@ def _validate_doc_dict(doc: dict[str, Any]) -> None:
         const_names.add(cname)
         ctype = c.get("type")
         if ctype == "str":
-            _validate_utf8_str(c.get("value"), f"constant.{c['name']}")
+            val = _validate_utf8_str(c.get("value"), f"constant.{c['name']}")
+            const_init_bytes += len(val.encode("utf-8"))
         elif ctype in ("i64", "u8", "u16"):
             _check_int(c.get("value"), f"constant.{c['name']}")
+            const_init_bytes += {"i64": 8, "u16": 2, "u8": 1}[ctype]
         elif ctype == "f64":
             _check_finite_float(c.get("value"), f"constant.{c['name']}")
+            const_init_bytes += 8
         elif ctype == "bool":
             if not isinstance(c.get("value"), bool):
                 raise ValueError(f"constant.{c['name']} must be bool")
+            const_init_bytes += 1
         else:
             raise ValueError(f"unsupported constant type: {ctype!r}")
+        if const_init_bytes > MAX_CONST_INIT_BYTES:
+            raise ValueError(
+                f"cumulative constant initializer bytes {const_init_bytes} "
+                f"exceed MAX_CONST_INIT_BYTES={MAX_CONST_INIT_BYTES} (#15252)"
+            )
 
     fl = doc["for_loop"]
     f_start = _check_int(fl.get("start"), "for_loop.start")

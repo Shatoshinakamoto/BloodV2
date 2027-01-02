@@ -30,21 +30,43 @@ def validate_ir_v2(doc: dict[str, Any]) -> None:
     if mode not in OVERFLOW_MODES:
         raise ValueError(f"invalid overflow_mode: {mode!r}")
 
+    seen_structs: set[str] = set()
     for st in doc.get("structs", []):
+        if not isinstance(st, dict):
+            raise ValueError("struct entry must be an object")
         sname = st.get("name", "")
         if not isinstance(sname, str) or not IDENT_RE.fullmatch(sname):
             raise ValueError(f"invalid struct name: {sname!r}")
+        if sname in seen_structs:
+            raise ValueError(f"duplicate struct name: {sname!r} (#15252)")
+        seen_structs.add(sname)
         fields = st.get("fields", [])
         if not isinstance(fields, list) or len(fields) > 32:
             raise ValueError("struct fields must be a list of <= 32 items")
+        seen_fields: set[str] = set()
+        for f in fields:
+            if not isinstance(f, dict):
+                raise ValueError("struct field entry must be an object")
+            fname = f.get("name", "")
+            if not isinstance(fname, str) or not IDENT_RE.fullmatch(fname):
+                raise ValueError(f"invalid struct field name: {fname!r}")
+            if fname in seen_fields:
+                raise ValueError(f"duplicate struct field name: {fname!r} in {sname!r} (#15252)")
+            seen_fields.add(fname)
 
     funcs = doc.get("functions")
     if not isinstance(funcs, list) or not funcs:
         raise ValueError("functions must be a non-empty list")
+    seen_funcs: set[str] = set()
     for fn in funcs:
+        if not isinstance(fn, dict):
+            raise ValueError("function entry must be an object")
         fname = fn.get("name", "")
         if not isinstance(fname, str) or not IDENT_RE.fullmatch(fname):
             raise ValueError(f"invalid function name: {fname!r}")
+        if fname in seen_funcs:
+            raise ValueError(f"duplicate function name: {fname!r} (#15252)")
+        seen_funcs.add(fname)
         body = fn.get("body", {})
         if isinstance(body, dict) and body.get("kind") == "for_range":
             start = int(body.get("start", 0))

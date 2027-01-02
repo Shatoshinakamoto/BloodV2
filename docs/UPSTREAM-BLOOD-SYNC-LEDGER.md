@@ -30,8 +30,9 @@ Selective clean-room sync of security, Windows path hygiene, sharding, and IR sa
 | `#15002` (`a600967`) | Mach-O 16-byte section/segment name bounds | `bv2_ir_v2.{MACHO_NAME16_MAX,check_macho_name16}` | Rejects NUL bytes, invalid UTF-8, and names >16 UTF-8 bytes (extending `#14646`) |
 | `#14867`/`#14978` (`8969238`/`ac92507`) | Windows reserved DOS devices, trailing dots/spaces, and NTFS streams | `workspace_setup.{is_win_reserved_device_name,_check_windows_rel_segments}` (`check_manifest_rel_path`, `safe_join_path`) | Rejects `CON`/`PRN`/`AUX`/`NUL`/`COM1..9`/`LPT1..9` (with extensions like `nul.blood`), trailing `.`/` `, and `:` ADS streams (`CWE-22`) |
 | `#15047` (`62c5a38`) | Case-folded and aliased export path collision refusal | `shadow_workspace.{host_path_case_folds,check_export_collisions}` (`build_and_export`) | Fails closed before writes on ASCII case-folded `exports/` or flat `generated/` basename collisions |
+| `#15252` (`286d010`) | Duplicate named types & cumulative constant initializer cap | `bv2_ir_v2.{MAX_CONST_INIT_BYTES,_validate_doc_dict}`; `bv2ir_v2.validate_ir_v2` | Caps cumulative constant initializer bytes at `MAX_IR_BYTES` (1 MiB) on direct-dict validation; rejects duplicate struct/field/function declarations in `bv2ir_v2` |
 
-Upstream sync window extended: `c90b6a8875f0 -> 89c3c313f967` (`#14671`, `#14678`, `#14566`, `#14529`, `#14664`), **Wave N6 `89c3c313f967 -> 11193cbb1ecf`** (145 commits inspected: **12 Ported**, **3 Already-solved**, **130 Skipped**), **Wave N7 `11193cbb1ecf -> c2173f48e1cd`** (14 commits inspected: **0 Ported**, **0 Already-solved**, **14 Skipped**), and **Wave N8 `c2173f48e1cd -> 01e26e9597d0`** (202 commits inspected through `3f57c01cc848` at `#201` and live `refs/heads/dev` HEAD `01e26e9597d0` at `#202`: **5 Ported**, **3 Already-solved**, **194 Skipped**).
+Upstream sync window extended: `c90b6a8875f0 -> 89c3c313f967` (`#14671`, `#14678`, `#14566`, `#14529`, `#14664`), **Wave N6 `89c3c313f967 -> 11193cbb1ecf`** (145 commits inspected: **12 Ported**, **3 Already-solved**, **130 Skipped**), **Wave N7 `11193cbb1ecf -> c2173f48e1cd`** (14 commits inspected: **0 Ported**, **0 Already-solved**, **14 Skipped**), **Wave N8 `c2173f48e1cd -> 01e26e9597d0`** (202 commits inspected through `3f57c01cc848` at `#201` and live `refs/heads/dev` HEAD `01e26e9597d0` at `#202`: **5 Ported**, **3 Already-solved**, **194 Skipped**), and **Wave N9 `01e26e9597d0 -> c69647847651`** (9 commits inspected: **1 Ported**, **0 Already-solved**, **8 Skipped**).
 
 ## Wave N6 Commit Ledger (`89c3c313f967..11193cbb1ecf`, 145 commits)
 
@@ -415,6 +416,24 @@ Every commit in `anomalyco/blood` `c2173f48e1cdabf6508a928214dd072fcaa9b00d..01e
 | 201 | `3f57c01` | `#15250` | Skipped | `refactor(query): rename ConductFault to StageFault` — upstream internal refactor (`query`); not in `bv2emit`. |
 | 202 | `01e26e9` | `#15253` | Skipped | `refactor(query): mark writer and ready-queue structs priv` — Blood visibility narrowing (`pub` -> `priv`) in `query`; not in `bv2emit`. |
 
+## Wave N9 Commit Ledger (`01e26e9597d0..c69647847651`, 9 commits)
+
+Every commit in `anomalyco/blood` `01e26e9597d0fa5f31b799b563dcc3cc8ca858d2..c6964784765195d7b107315b782e78f0e73bb0f3` (ordered oldest → newest) is classified below: **1 Ported**, **0 Already-solved**, **8 Skipped**. Upstream `LICENSE` (MIT, Copyright (c) 2026 Anomaly) verified unchanged.
+
+| # | Commit | PR | Status | Subject & Concise Technical Reason |
+|---:|---|---|---|---|
+| 001 | `286d010` | `#15252` | **Ported** | `fix(backend/ll): reject duplicate types and cap const inits` — clean-room ported cumulative constant initializer byte cap (`MAX_CONST_INIT_BYTES = MAX_IR_BYTES`) into `bv2_ir_v2._validate_doc_dict` (duplicate struct/enum/constant names already rejected) and added duplicate struct/field/function rejection plus dict-type guards in `bv2ir_v2.validate_ir_v2`; LLVM IR importer (`backend/ll/import`) itself not in `bv2emit`. |
+| 002 | `a79974d` | `#15206` | Skipped | `fix(linker/driver): share incremental preflight with session` — `linker/driver/incr` ELF/Mach-O `IncrSession` preflight ordering (`options_hash` vs `options.limits`, `x86_isa_needed`); no incremental native linker in `bv2emit`. |
+| 003 | `a066c2b` | `#15242` | Skipped | `fix(verify): deduplicate liveness SCC count across passes` — `pkg/verify/liveness.blood` Tarjan SCC deduplication across multiple temporal properties; no temporal liveness prover in `bv2emit`. |
+| 004 | `bcc3388` | `#15239` | Skipped | `test(mcp): deduplicate http live tests` — upstream `pkg/mcp/http/live_tests.blood` test helper dedup; not in `bv2emit`. |
+| 005 | `a6af8e7` | `#15241` | Skipped | `test(s3): deduplicate transfer tests` — upstream `pkg/s3/transfer/transfer_tests.blood` test helper dedup; not in `bv2emit`. |
+| 006 | `c16e388` | `#15234` | Skipped | `fix(ui/ios): suppress Liquid Glass under Increase Contrast` — `pkg/ui/ios` Objective-C UIKit chrome; not in `bv2emit`. |
+| 007 | `dd4d09b` | `#15202` | Skipped | `fix(rewrite): overlay deferred legs and match child pkg owners` — `compiler/drive/cli/rewrite` multi-hop release migration overlay and `PKG_CATALOG` child-pkg matching; not in `bv2emit`. |
+| 008 | `643d3d1` | `#14997` | Skipped | `refactor(compiler): split find, lsp, rewrite, and runner pkgs` — upstream compiler package split and `LIBLLVM_RECIPE` `"25" -> "26"` bump; not in `bv2emit`. |
+| 009 | `c696478` | `#15261` | Skipped | `fix(query): validate owned sig row before recording provenance` — `compiler/query/stage/sig/view.blood` `SigsView` validate-then-mutate ordering; no `SigsView` query engine in `bv2emit`. |
+
+> Live `refs/heads/dev` note at audit time: upstream moved 1 commit past `c69647847651` to `6f1c0cd75158c35e482af36df8eb8954d50ce927` (`test(ui/linux): split linux_shell_tests.blood into 11 files (#15258)` — pure test-file split in `pkg/ui/`, not applicable to `bv2emit`, `LICENSE` unchanged). Wave N9 target remains pinned at `c6964784765195d7b107315b782e78f0e73bb0f3`.
+
 ## New Modules
 
 - **`tools/bv2emit/bv2_ir_v2.py` (`NXH-OSS-03`):** Rich IR v2 supporting `struct` records (including 0-field unit structs), tagged `enum` variants (with static edge pruning), fuel-bounded `while`/`for` loops (`<= 1_000_000`), checked `Scalar.range` casts, finite IEEE-754 float ops, `wasm32`-safe `u8`/`u16` narrow shifts, UTF-8 string constants, transparent C wrappers, content-addressed bundle pack/verify, and `@generated sha256:<hex>` stamps (`adapter_stamp.py` / `BV2-ENT-19`), transpiling to all **20 canonical `BV2-IR` targets** (`rust`, `rust_nostd`, `c`, `c_freestanding`, `cpp`, `go`, `ts`, `python`, `java`, `csharp`, `zig`, `wgsl`, `sql`, `powershell`, `wat`, `glsl`, `llvm_ir`, `sh`, `awk`, `x86_64_asm`) plus `js` legacy alias. (Coexists alongside legacy `bv2ir_v2.py`.)
@@ -424,6 +443,6 @@ Every commit in `anomalyco/blood` `c2173f48e1cdabf6508a928214dd072fcaa9b00d..01e
 
 ```powershell
 Set-Location projects/bloodv2
-python -m unittest tools/bv2emit/test_bv2_ir_v2_all20_and_89c3c31.py tools/bv2emit/test_bv2_ir_v2_and_wizard.py tools/bv2emit/test_upstream_11193cb_sync.py tools/bv2emit/test_upstream_01e26e9_sync.py
+python -m unittest tools/bv2emit/test_bv2_ir_v2_all20_and_89c3c31.py tools/bv2emit/test_bv2_ir_v2_and_wizard.py tools/bv2emit/test_upstream_11193cb_sync.py tools/bv2emit/test_upstream_01e26e9_sync.py tools/bv2emit/test_upstream_c696478_sync.py
 python -m unittest discover -s tools/bv2emit -p "test_*.py"
 ```
