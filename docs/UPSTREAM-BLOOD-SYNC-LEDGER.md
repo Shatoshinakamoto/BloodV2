@@ -33,8 +33,9 @@ Selective clean-room sync of security, Windows path hygiene, sharding, and IR sa
 | `#15252` (`286d010`) | Duplicate named types & cumulative constant initializer cap | `bv2_ir_v2.{MAX_CONST_INIT_BYTES,_validate_doc_dict}`; `bv2ir_v2.validate_ir_v2` | Caps cumulative constant initializer bytes at `MAX_IR_BYTES` (1 MiB) on direct-dict validation; rejects duplicate struct/field/function declarations in `bv2ir_v2` |
 | `#15280` (`ed1e82d`) | JSON/constant nesting depth cap (`MAX_CONST_DEPTH = 128`) | `bv2_ir_v2.{MAX_CONST_DEPTH,check_json_nesting_depth}` (`parse_bv2_ir_v2_bytes`, `unpack_bv2_ir_v2_bundle`); `slsa_provenance_v1._check_json_text_depth` (`_parse_json_bounded`) | Iterative pre-parse container depth check rejects deeply nested payloads with `ValueError` instead of `RecursionError` (`CWE-400`) |
 | `#15343` (`46f4534`) | Refuse raw and wrapper LLVM bitcode headers | `bv2_ir_v2.{LLVM_BITCODE_MAGICS,is_llvm_bitcode,BINARY_MAGIC_HEADERS}` | Fails closed on `BC\xc0\xde` and `\xde\xc0\x17\x0b` (raw or post-BOM) before UTF-8 decode; truncated 3-byte prefix returns `False` |
+| `#15108` (`01aed1f`) | Harden `install.sh` `curl_fetch` redirect & glob flags | `tools/install/install.sh` (`curl_fetch`), `tools/install/install_sh_test.sh` (check `#25`) | Always passes `-q --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 5 -g` (blocks HTTPS→HTTP redirect downgrade and URL globbing) |
 
-Upstream sync window extended: `c90b6a8875f0 -> 89c3c313f967` (`#14671`, `#14678`, `#14566`, `#14529`, `#14664`), **Wave N6 `89c3c313f967 -> 11193cbb1ecf`** (145 commits inspected: **12 Ported**, **3 Already-solved**, **130 Skipped**), **Wave N7 `11193cbb1ecf -> c2173f48e1cd`** (14 commits inspected: **0 Ported**, **0 Already-solved**, **14 Skipped**), **Wave N8 `c2173f48e1cd -> 01e26e9597d0`** (202 commits inspected through `3f57c01cc848` at `#201` and live `refs/heads/dev` HEAD `01e26e9597d0` at `#202`: **5 Ported**, **3 Already-solved**, **194 Skipped**), **Wave N9 `01e26e9597d0 -> c69647847651`** (9 commits inspected: **1 Ported**, **0 Already-solved**, **8 Skipped**), and **Wave W9-A `c69647847651 -> a4de24694d83`** (147 commits inspected: **2 Ported**, **3 Already-solved**, **142 Skipped**).
+Upstream sync window extended: `c90b6a8875f0 -> 89c3c313f967` (`#14671`, `#14678`, `#14566`, `#14529`, `#14664`), **Wave N6 `89c3c313f967 -> 11193cbb1ecf`** (145 commits inspected: **12 Ported**, **3 Already-solved**, **130 Skipped**), **Wave N7 `11193cbb1ecf -> c2173f48e1cd`** (14 commits inspected: **0 Ported**, **0 Already-solved**, **14 Skipped**), **Wave N8 `c2173f48e1cd -> 01e26e9597d0`** (202 commits inspected through `3f57c01cc848` at `#201` and live `refs/heads/dev` HEAD `01e26e9597d0` at `#202`: **5 Ported**, **3 Already-solved**, **194 Skipped**), **Wave N9 `01e26e9597d0 -> c69647847651`** (9 commits inspected: **1 Ported**, **0 Already-solved**, **8 Skipped**), **Wave W9-A `c69647847651 -> a4de24694d83`** (147 commits inspected: **2 Ported**, **3 Already-solved**, **142 Skipped**), and **Wave N10 `a4de24694d83 -> c60f6ee26e82`** (28 commits inspected: **1 Ported**, **0 Already-solved**, **27 Skipped**).
 
 ## Wave N6 Commit Ledger (`89c3c313f967..11193cbb1ecf`, 145 commits)
 
@@ -617,15 +618,53 @@ Every commit in `anomalyco/blood` `c6964784765195d7b107315b782e78f0e73bb0f3..a4d
 | `GHSA-jrgg-cg7q-72fw` | medium | `<= 0.0.29` → `0.0.30` | `pkg/walk` ignore-file glob scanning can stall on crafted brace groups or unclosed classes |
 | `GHSA-rc92-4mg4-7277` | medium | `<= 0.0.29` → `0.0.30` | Non-Windows AArch64 builds with Clang 16 or 17 lack inline stack-probe support |
 
+## Wave N10 Commit Ledger (`a4de24694d83..c60f6ee26e82`, 28 commits)
+
+Every commit in `anomalyco/blood` `a4de24694d83140db877dad64d166f2b31c848f4..c60f6ee26e8248112e1221ddf864954b28b537f1` (ordered oldest → newest) is classified below: **1 Ported**, **0 Already-solved**, **27 Skipped**. Upstream root `LICENSE` (`MIT`, `sha: 66aed1269d38e8aa2c090fbe20c52775e0fa9b32`, `1064` bytes, Copyright (c) 2026 Anomaly) verified unchanged at `c60f6ee26e8248112e1221ddf864954b28b537f1`. `.github/release/seed.json` intentionally remains pinned at `v0.0.28` pending multi-OS verified `>= v0.0.30` tarballs (`NXH-W9-13`; see `tools/bv2emit/seal_and_llms_txt_audit.py`).
+
+| # | Commit | PR | Status | Subject & Concise Technical Reason |
+|---:|---|---|---|---|
+| 001 | `906d71f` | `#15458` | Skipped | `refactor(tools/bbtool): reuse std.u64 saturating arithmetic (#15458)` — `tools/bbtool` internal refactor; not in `bv2emit`. |
+| 002 | `b6d60ee` | `#15455` | Skipped | `feat(lint,drive): add RuleRef, ExprFixKey, and lint-request.v5 (#15455)` — compiler lint/drive rule-pack identity and cache `v5` schema; not in `bv2emit`. |
+| 003 | `83b0187` | `#15451` | Skipped | `fix(backend/obj): index ELF COMDAT signature lookup lazily (#15451)` — `backend/obj/elf64.blood` COMDAT lookup optimization; no ELF64 writer in `bv2emit`. |
+| 004 | `0e2dbe2` | `#15464` | Skipped | `refactor(std/meta): remove dead and test-only priv wrappers (#15464)` — `std/meta` internal cleanup; not in `bv2emit`. |
+| 005 | `c127967` | `#15456` | Skipped | `perf(core): sort cache_key reads via packed u64 prefix keys (#15456)` — `pkg/core/cache.blood` packed prefix-key sort; not in `bv2emit`. |
+| 006 | `0e10a08` | `#15441` | Skipped | `perf(query): single-pass demote and parallel payload drop (#15441)` — `compiler/query/wave/engine.blood` facet demotion perf; not in `bv2emit`. |
+| 007 | `15479b4` | `#15467` | Skipped | `fix(backend/ll): avoid ctor/dtor array symbol collisions (#15467)` — `backend/ll/import/module.blood` ctor/dtor array symbol collision; no LLVM IR importer in `bv2emit`. |
+| 008 | `26da347` | `#15463` | Skipped | `fix(sql): reject U& before ident holes and scan leading spans (#15463)` — `pkg/sql` `U&`/`u&` before deferred `sql.ident` holes and `InTx` savepoint scanner; `bv2_ir_v2` emits literal SQL with no `sql.ident` interpolation or `InTx` savepoints. |
+| 009 | `8c104b3` | `#15476` | Skipped | `fix(backend/ll): validate overflow intrinsic return type (#15476)` — `backend/ll/import/vec_intrinsics.blood` `with.overflow` validation; no LLVM IR importer in `bv2emit`. |
+| 010 | `cd07745` | `#15477` | Skipped | `fix(linker/wasm): guard unresolved indices and export count (#15477)` — `linker/wasm` `Option<u32>` index resolvers and `MAX_TOTAL_EXPORTS`; `bv2_ir_v2` emits scalar text WAT only (no binary Wasm linker). |
+| 011 | `b171d15` | `#15478` | Skipped | `fix(linker): clamp bulk atom cap and check empty atom_group (#15478)` — `linker/elf/read/commit_par.blood` and `linker/core/bulk_ingest.blood` bulk-commit guards; no native linker in `bv2emit`. |
+| 012 | `8aadadc` | `#15480` | Skipped | `refactor(tools/bld): reuse std.Uuid.v4 and share hex parser (#15480)` — `tools/bld` internal refactor; not in `bv2emit`. |
+| 013 | `3d9c654` | `#15442` | Skipped | `fix(backend/ir): avoid underflow in scratch_should_replace (#15442)` — `backend/ir/scratch.blood` unsigned `n - old` underflow guard; Python arbitrary-precision ints and no `scratch_grow_fill` buffer in `bv2emit`. |
+| 014 | `936d861` | `#15484` | Skipped | `refactor(linker/driver): share Mach-O ELF-only option checks (#15484)` — `linker/driver` internal refactor; not in `bv2emit`. |
+| 015 | `524cf2c` | `#15488` | Skipped | `refactor(linker/ar): fold strtab flag into Option<ByteRange> (#15488)` — `linker/ar` internal refactor; not in `bv2emit`. |
+| 016 | `74f628f` | `#15489` | Skipped | `refactor(backend): drop unused global section-kind return slot (#15489)` — `backend/codegen` + `backend/obj` refactor/doc; not in `bv2emit`. |
+| 017 | `8bf05ed` | `#15418` | Skipped | `perf(emit,drive): seal and reuse std-archive for libraries (#15418)` — compiler `std-archive` library prebuild (`RtMode.Library`, `ld.lld >= 21` GC prelink); not in `bv2emit`. |
+| 018 | `58116e7` | `#15427` | Skipped | `fix(check): suggest Vec.filled for array repeat in Vec slot (#15427)` — compiler typechecker diagnostic hint; not in `bv2emit`. |
+| 019 | `b777778` | `#15485` | Skipped | `refactor(ingest): split checkout.blood into admit and finish (#15485)` — `compiler/ingest` verbatim file split; not in `bv2emit`. |
+| 020 | `d33779c` | `#15465` | Skipped | `test(s3): deduplicate s3 tests (#15465)` — upstream `pkg/s3` test cleanup; not in `bv2emit`. |
+| 021 | `99e817d` | `#15469` | Skipped | `test(http): deduplicate cancel and h2 drop tests (#15469)` — upstream `pkg/http` test cleanup; not in `bv2emit`. |
+| 022 | `35073b7` | `#15444` | Skipped | `fix(drive): reserve busy cache bytes and protect active store (#15444)` — `compiler/drive/cache` `v1/ws` and `objs/` prune lease accounting; no `v1/ws` store pruner in `bv2emit`. |
+| 023 | `e420e05` | `#15446` | Skipped | `perf(ui/mac): atomic first-frame reveal and lazy AppKit init (#15446)` — `pkg/ui/mac/shell_mac.m` macOS AppKit perf; not in `bv2emit`. |
+| 024 | `08e7f61` | `#15482` | Skipped | `fix(rt/slab): reuse remote-freed slots via packed SLAB_REMOTE (#15482)` — `std/rt/slab.blood` runtime allocator atomic remote-free list; `bv2emit` has no slab allocator. |
+| 025 | `4694844` | `#15431` | Skipped | `refactor(query): borrow computed rows directly in cache writer (#15431)` — `compiler/query/cache` internal refactor; not in `bv2emit`. |
+| 026 | `01aed1f` | `#15108` | **Ported** | `fix(toolchain,install): align curl flags and URL parsing (#15108)` — Clean-room ported `--proto-redir '=https'` and `-g` hardening into `tools/install/install.sh` `curl_fetch` and updated `tools/install/install_sh_test.sh` (`write_fake_curl` `--proto-redir` parsing + check `#25` assertions); `compiler/drive_core/workspace/native_archive.blood` `native_archive_url_ok` not in `bv2emit`. |
+| 027 | `71c2c8a` | `#15486` | Skipped | `refactor(bench): remove external-rival suites and runner (#15486)` — upstream deletion of `bench/{1brc,jsonbench,zoekt,scheduler-eval,wasm}` duel suites; intentionally kept in `bloodv2`. |
+| 028 | `c60f6ee` | `#15494` | Skipped | `refactor(tree_sitter): split query.blood into query/ files (#15494)` — `pkg/tree_sitter` verbatim file split; not in `bv2emit`. |
+
+> Live `refs/heads/dev` note at audit time: upstream moved past `c60f6ee26e82` to `c380379fb4b0a5dc7c6d89accc7c1cd3ebfd9630`. Wave N10 target remains pinned at `c60f6ee26e8248112e1221ddf864954b28b537f1`.
+
 ## New Modules
 
 - **`tools/bv2emit/bv2_ir_v2.py` (`NXH-OSS-03`):** Rich IR v2 supporting `struct` records (including 0-field unit structs), tagged `enum` variants (with static edge pruning), fuel-bounded `while`/`for` loops (`<= 1_000_000`), checked `Scalar.range` casts, finite IEEE-754 float ops, `wasm32`-safe `u8`/`u16` narrow shifts, UTF-8 string constants, transparent C wrappers, content-addressed bundle pack/verify, and `@generated sha256:<hex>` stamps (`adapter_stamp.py` / `BV2-ENT-19`), transpiling to all **20 canonical `BV2-IR` targets** (`rust`, `rust_nostd`, `c`, `c_freestanding`, `cpp`, `go`, `ts`, `python`, `java`, `csharp`, `zig`, `wgsl`, `sql`, `powershell`, `wat`, `glsl`, `llvm_ir`, `sh`, `awk`, `x86_64_asm`) plus `js` legacy alias. (Coexists alongside legacy `bv2ir_v2.py`.)
 - **`tools/bv2emit/bv2_gui_wizard.py` (`NXH-CON-08`):** `<1s` read-only JSON GUI wizard descriptor returning `detected_stacks`, `license_posture` (with GPL/AGPL copyleft boundary flag), `tier0_commands`, `CCR-3` pickers, and `verification_handoff` carrying the honest `"sandbox_verified_only"` badge.
+- **`tools/bv2emit/seal_and_llms_txt_audit.py` (`NXH-W9-01`, `NXH-W8-11`, `NXH-W9-13`):** Read-only, fail-closed pure-stdlib audit helpers (`audit_binary_net_seal`, `validate_pack_llms_txt`, `preflight_seed_v0030_upgrade`) enforcing `.Net`/companion SHA-256 + signing + deny-by-default network capability + `>= v0.0.30` checks, strict `< 2 KiB` offline `llms.txt` (`needs`/`fails`/`provide`) validation, and non-mutating `.github/release/seed.json` `v0.0.28 -> >= v0.0.30` preflight reporting all 15 published GHSAs (`cve_id` unassigned) and requiring all 4 distinct platform SHA-256 digests.
 
 ## Verification Command
 
 ```powershell
 Set-Location projects/bloodv2
-python -m unittest tools/bv2emit/test_bv2_ir_v2_all20_and_89c3c31.py tools/bv2emit/test_bv2_ir_v2_and_wizard.py tools/bv2emit/test_upstream_11193cb_sync.py tools/bv2emit/test_upstream_01e26e9_sync.py tools/bv2emit/test_upstream_c696478_sync.py tools/bv2emit/test_upstream_a4de246_sync.py
+python -m unittest tools/bv2emit/test_bv2_ir_v2_all20_and_89c3c31.py tools/bv2emit/test_bv2_ir_v2_and_wizard.py tools/bv2emit/test_upstream_11193cb_sync.py tools/bv2emit/test_upstream_01e26e9_sync.py tools/bv2emit/test_upstream_c696478_sync.py tools/bv2emit/test_upstream_a4de246_sync.py tools/bv2emit/test_upstream_c60f6ee_sync.py tools/bv2emit/test_seal_and_llms_txt_audit.py
 python -m unittest discover -s tools/bv2emit -p "test_*.py"
 ```

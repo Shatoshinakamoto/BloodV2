@@ -50,7 +50,7 @@ url=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out=$2; shift 2 ;;
-    -w|--proto|--connect-timeout|--max-time|--retry|--retry-delay|--max-redirs) shift 2 ;;
+    -w|--proto|--proto-redir|--connect-timeout|--max-time|--retry|--retry-delay|--max-redirs) shift 2 ;;
     http://*|https://*) url=$1; shift ;;
     *) shift ;;
   esac
@@ -465,7 +465,7 @@ PATH="$tmp/fake-uname-bin:$PATH" HOME="$fake_home" sh "$INSTALLER" --version 0.0
 [ -x "$tmp/r24/toolchains/v0.0.99/blood" ] || { echo "FAIL: Linux aarch64 install failed" >&2; exit 1; }
 [ "$(cat "$tmp/r24/toolchains/v0.0.99/.archive-sha256")" = "$sha99_arm" ] || { echo "FAIL: Linux aarch64 receipt mismatch" >&2; exit 1; }
 
-# 25. curl_fetch hardens every curl call (-q first, https-only proto, TLS 1.2, max-redirs 5, -- before URL)
+# 25. curl_fetch hardens every curl call (-q first, https-only proto/redir, TLS 1.2, max-redirs 5, -g, -- before URL)
 mkdir -p "$tmp/bin25"
 write_fake_curl "$tmp/bin25/curl" --log-args <<'CURL25'
 if [ -n "${TEST_DOWNLOAD_ACLS:-}" ]; then
@@ -499,18 +499,22 @@ PATH="$tmp/bin25:$PATH" TEST_LOG="$tmp/curl25.log" TEST_SUMS="$tmp/SHA256SUMS.tx
 [ -f "$tmp/curl25.log" ] || { echo "FAIL: curl_fetch test recorded no curl calls" >&2; exit 1; }
 awk '
 function fail(msg) { printf "FAIL: curl_fetch call %d %s\n", calls + 1, msg > "/dev/stderr"; bad = 1 }
-function check(   i, proto, redirs, tls) {
+function check(   i, proto, proto_redir, redirs, tls, noglob) {
   if (n == 0) return
   if (a[1] != "-q") fail("first arg is not -q: " a[1])
-  proto = 0; redirs = 0; tls = 0
+  proto = 0; proto_redir = 0; redirs = 0; tls = 0; noglob = 0
   for (i = 1; i <= n; i++) {
     if (a[i] == "--proto" && a[i + 1] == "=https") proto = 1
+    if (a[i] == "--proto-redir" && a[i + 1] == "=https") proto_redir = 1
     if (a[i] == "--tlsv1.2") tls = 1
     if (a[i] == "--max-redirs" && a[i + 1] == "5") redirs = 1
+    if (a[i] == "-g") noglob = 1
   }
   if (!proto) fail("missing --proto =https")
+  if (!proto_redir) fail("missing --proto-redir =https")
   if (!tls) fail("missing --tlsv1.2")
   if (!redirs) fail("missing --max-redirs 5")
+  if (!noglob) fail("missing -g")
   if (a[n - 1] != "--") fail("second-to-last arg is not --: " a[n - 1])
   if (a[n] !~ /^https:\/\//) fail("last arg is not an https URL: " a[n])
 }
