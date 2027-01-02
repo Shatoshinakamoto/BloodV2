@@ -27,6 +27,8 @@ Selective clean-room parity from `anomalyco/blood`:
   - `#14912` (`012adf0b`): reject duplicate JSON object keys in `parse_bv2_ir_v2_bytes` and `unpack_bv2_ir_v2_bundle`
   - `#15002` (`a6009670`): `check_macho_name16` rejecting NUL bytes and >16 UTF-8 byte Mach-O section/segment names
   - `#15252` (`286d010d`): cap cumulative materialized constant initializer bytes (`MAX_CONST_INIT_BYTES`) on direct-dict validation (duplicate struct/enum/constant names already rejected)
+  - `#15280` (`ed1e82d5`): cap JSON/constant nesting depth at `MAX_CONST_DEPTH = 128` via iterative pre-parse guard in `parse_bv2_ir_v2_bytes` and `unpack_bv2_ir_v2_bundle` (preventing `RecursionError`)
+  - `#15343` (`46f4534d`): refuse raw (`BC\xc0\xde`) and wrapper (`\xde\xc0\x17\x0b`) LLVM bitcode headers via `is_llvm_bitcode` and `BINARY_MAGIC_HEADERS`
 
 Supports:
   - `struct` records (including 0-field unit structs per `#14671`)
@@ -96,12 +98,18 @@ MAX_FIELDS = 32
 MAX_VARIANTS = 32
 MAX_IR_BYTES = 1_048_576
 MAX_CONST_INIT_BYTES = MAX_IR_BYTES
+MAX_CONST_DEPTH = 128
 MAX_BUNDLE_BYTES = 2 * 1_048_576
 
 UTF8_BOM_BYTES = b"\xef\xbb\xbf"
 UTF8_BOM_STR = "\ufeff"
 BUNDLE_SCHEMA = "bloodv2.ir.v2.bundle"
 BLOB_ID_PREFIX = "sha256:"
+
+LLVM_BITCODE_MAGICS: tuple[bytes, ...] = (
+    b"BC\xc0\xde",
+    b"\xde\xc0\x17\x0b",
+)
 
 BINARY_MAGIC_HEADERS: tuple[tuple[bytes, str], ...] = (
     (b"\x00\x00\xfe\xff", "UTF-32 BE BOM"),
@@ -116,6 +124,8 @@ BINARY_MAGIC_HEADERS: tuple[tuple[bytes, str], ...] = (
     (b"PK\x05\x06", "empty ZIP archive"),
     (b"\x1f\x8b", "gzip archive"),
     (b"\x00asm", "WebAssembly binary"),
+    (b"BC\xc0\xde", "LLVM bitcode"),
+    (b"\xde\xc0\x17\x0b", "LLVM bitcode wrapper"),
     (b"SQLite format 3\x00", "SQLite database"),
     (b"\xca\xfe\xba\xbe", "Mach-O/Java class binary"),
 )
@@ -247,6 +257,46 @@ def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def is_llvm_bitcode(raw: bytes | bytearray | memoryview) -> bool:
+    """#15343: True iff `raw` starts with 4-byte raw or wrapper LLVM bitcode magic."""
+    if not isinstance(raw, (bytes, bytearray, memoryview)):
+        raise ValueError(f"is_llvm_bitcode expects bytes, got {type(raw).__name__}")
+    head = bytes(raw[:4])
+    return len(head) == 4 and head in LLVM_BITCODE_MAGICS
+
+
+def check_json_nesting_depth(text: str, max_depth: int = MAX_CONST_DEPTH) -> None:
+    """#15280: iterative pre-parse JSON container nesting cap preventing RecursionError."""
+    if not isinstance(text, str):
+        raise ValueError(f"check_json_nesting_depth expects str, got {type(text).__name__}")
+    if isinstance(max_depth, bool) or not isinstance(max_depth, int) or max_depth < 1:
+        raise ValueError(f"max_depth must be a positive integer, got {max_depth!r}")
+    depth = 0
+    in_str = False
+    escape = False
+    for ch in text:
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in ("{", "["):
+            depth += 1
+            if depth > max_depth:
+                raise ValueError(
+                    f"JSON nesting depth exceeds MAX_CONST_DEPTH={max_depth} (#15280)"
+                )
+        elif ch in ("}", "]"):
+            depth -= 1
+            if depth < 0:
+                raise ValueError("unbalanced JSON closing delimiter (#15280)")
+
+
 def _check_raw_binary_header_and_nul(data: bytes) -> bytes:
     """#14678: refuse corrupt/binary headers & NUL bytes, strip single leading UTF-8 BOM."""
     if not data:
@@ -295,6 +345,7 @@ def parse_bv2_ir_v2_bytes(raw: bytes | bytearray | memoryview) -> dict[str, Any]
     except UnicodeDecodeError as exc:
         raise ValueError(f"invalid UTF-8 in BV2-IR v2 payload (#14678): {exc}") from exc
     text = _check_str_header_and_nul(text, "bv2_ir_v2_bytes", strip_bom=False)
+    check_json_nesting_depth(text)
     try:
         doc = json.loads(
             text,
@@ -746,6 +797,7 @@ def unpack_bv2_ir_v2_bundle(
         raw = _check_raw_binary_header_and_nul(raw)
         try:
             text = _check_str_header_and_nul(raw.decode("utf-8", errors="strict"), "bundle", strip_bom=False)
+            check_json_nesting_depth(text)
             obj = json.loads(
                 text,
                 parse_constant=_reject_non_finite_constant,
@@ -757,6 +809,7 @@ def unpack_bv2_ir_v2_bundle(
         text = _check_str_header_and_nul(bundle, "bundle")
         if len(text.encode("utf-8")) > MAX_BUNDLE_BYTES:
             raise ValueError("bundle string size out of bounds (#14664)")
+        check_json_nesting_depth(text)
         try:
             obj = json.loads(
                 text,

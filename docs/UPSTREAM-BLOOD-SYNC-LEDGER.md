@@ -31,8 +31,10 @@ Selective clean-room sync of security, Windows path hygiene, sharding, and IR sa
 | `#14867`/`#14978` (`8969238`/`ac92507`) | Windows reserved DOS devices, trailing dots/spaces, and NTFS streams | `workspace_setup.{is_win_reserved_device_name,_check_windows_rel_segments}` (`check_manifest_rel_path`, `safe_join_path`) | Rejects `CON`/`PRN`/`AUX`/`NUL`/`COM1..9`/`LPT1..9` (with extensions like `nul.blood`), trailing `.`/` `, and `:` ADS streams (`CWE-22`) |
 | `#15047` (`62c5a38`) | Case-folded and aliased export path collision refusal | `shadow_workspace.{host_path_case_folds,check_export_collisions}` (`build_and_export`) | Fails closed before writes on ASCII case-folded `exports/` or flat `generated/` basename collisions |
 | `#15252` (`286d010`) | Duplicate named types & cumulative constant initializer cap | `bv2_ir_v2.{MAX_CONST_INIT_BYTES,_validate_doc_dict}`; `bv2ir_v2.validate_ir_v2` | Caps cumulative constant initializer bytes at `MAX_IR_BYTES` (1 MiB) on direct-dict validation; rejects duplicate struct/field/function declarations in `bv2ir_v2` |
+| `#15280` (`ed1e82d`) | JSON/constant nesting depth cap (`MAX_CONST_DEPTH = 128`) | `bv2_ir_v2.{MAX_CONST_DEPTH,check_json_nesting_depth}` (`parse_bv2_ir_v2_bytes`, `unpack_bv2_ir_v2_bundle`); `slsa_provenance_v1._check_json_text_depth` (`_parse_json_bounded`) | Iterative pre-parse container depth check rejects deeply nested payloads with `ValueError` instead of `RecursionError` (`CWE-400`) |
+| `#15343` (`46f4534`) | Refuse raw and wrapper LLVM bitcode headers | `bv2_ir_v2.{LLVM_BITCODE_MAGICS,is_llvm_bitcode,BINARY_MAGIC_HEADERS}` | Fails closed on `BC\xc0\xde` and `\xde\xc0\x17\x0b` (raw or post-BOM) before UTF-8 decode; truncated 3-byte prefix returns `False` |
 
-Upstream sync window extended: `c90b6a8875f0 -> 89c3c313f967` (`#14671`, `#14678`, `#14566`, `#14529`, `#14664`), **Wave N6 `89c3c313f967 -> 11193cbb1ecf`** (145 commits inspected: **12 Ported**, **3 Already-solved**, **130 Skipped**), **Wave N7 `11193cbb1ecf -> c2173f48e1cd`** (14 commits inspected: **0 Ported**, **0 Already-solved**, **14 Skipped**), **Wave N8 `c2173f48e1cd -> 01e26e9597d0`** (202 commits inspected through `3f57c01cc848` at `#201` and live `refs/heads/dev` HEAD `01e26e9597d0` at `#202`: **5 Ported**, **3 Already-solved**, **194 Skipped**), and **Wave N9 `01e26e9597d0 -> c69647847651`** (9 commits inspected: **1 Ported**, **0 Already-solved**, **8 Skipped**).
+Upstream sync window extended: `c90b6a8875f0 -> 89c3c313f967` (`#14671`, `#14678`, `#14566`, `#14529`, `#14664`), **Wave N6 `89c3c313f967 -> 11193cbb1ecf`** (145 commits inspected: **12 Ported**, **3 Already-solved**, **130 Skipped**), **Wave N7 `11193cbb1ecf -> c2173f48e1cd`** (14 commits inspected: **0 Ported**, **0 Already-solved**, **14 Skipped**), **Wave N8 `c2173f48e1cd -> 01e26e9597d0`** (202 commits inspected through `3f57c01cc848` at `#201` and live `refs/heads/dev` HEAD `01e26e9597d0` at `#202`: **5 Ported**, **3 Already-solved**, **194 Skipped**), **Wave N9 `01e26e9597d0 -> c69647847651`** (9 commits inspected: **1 Ported**, **0 Already-solved**, **8 Skipped**), and **Wave W9-A `c69647847651 -> a4de24694d83`** (147 commits inspected: **2 Ported**, **3 Already-solved**, **142 Skipped**).
 
 ## Wave N6 Commit Ledger (`89c3c313f967..11193cbb1ecf`, 145 commits)
 
@@ -434,6 +436,187 @@ Every commit in `anomalyco/blood` `01e26e9597d0fa5f31b799b563dcc3cc8ca858d2..c69
 
 > Live `refs/heads/dev` note at audit time: upstream moved 1 commit past `c69647847651` to `6f1c0cd75158c35e482af36df8eb8954d50ce927` (`test(ui/linux): split linux_shell_tests.blood into 11 files (#15258)` — pure test-file split in `pkg/ui/`, not applicable to `bv2emit`, `LICENSE` unchanged). Wave N9 target remains pinned at `c6964784765195d7b107315b782e78f0e73bb0f3`.
 
+## Wave W9-A Commit Ledger (`c69647847651..a4de24694d83`, 147 commits)
+
+Every commit in `anomalyco/blood` `c6964784765195d7b107315b782e78f0e73bb0f3..a4de24694d83140db877dad64d166f2b31c848f4` (ordered oldest → newest) is classified below: **2 Ported**, **3 Already-solved**, **142 Skipped**. Upstream root `LICENSE` (`MIT`, `sha: 66aed1269d38e8aa2c090fbe20c52775e0fa9b32`, Copyright (c) 2026 Anomaly) verified unchanged at `a4de24694d83140db877dad64d166f2b31c848f4`. `tools/bv2emit/` clean-room sync `baseline_sha` can advance to `a4de24694d83140db877dad64d166f2b31c848f4` (note `.github/release/seed.json` still pins `v0.0.28`; see advisory audit below).
+
+| # | Commit | PR | Status | Subject & Concise Technical Reason |
+|---:|---|---|---|---|
+| 001 | `6f1c0cd` | `#15258` | Skipped | `test(ui/linux): split linux_shell_tests.blood into 11 files (#15258)` — upstream test split/dedup/coverage (`ui/linux`); not in `bv2emit`. |
+| 002 | `d47d24a` | `#15269` | Skipped | `docs(ui,tui): fix stale Wayland IME and tui.kit.panel docs (#15269)` — docs-only upstream edit (`ui,tui`); not in `bv2emit`. |
+| 003 | `84387de` | `#15265` | Skipped | `refactor(query): mark writer, DAG, and recorder types priv (#15265)` — upstream internal refactor (`query`); not in `bv2emit`. |
+| 004 | `6180394` | `#15255` | Skipped | `fix(bsqlite): match SQLite 3.55.0 named-parameter lexing (#15255)` — upstream subsystem fix (`bsqlite`); not in `bv2emit`. |
+| 005 | `656e363` | `#15246` | Skipped | `feat(llvm): print image base and build UUID before backtraces (#15246)` — upstream feature addition (`llvm`); not in `bv2emit`. |
+| 006 | `fc5b998` | `#15284` | Skipped | `bench(ui): record insts_per_iter on all 11 workloads (#15284)` — upstream benchmark harness change (`ui`); not in `bv2emit`. |
+| 007 | `d7cd652` | `#15256` | Skipped | `fix(std.rt): drop BLOOD_RT_LOCKDEP strings on Apple apps (#15256)` — upstream subsystem fix (`std.rt`); not in `bv2emit`. |
+| 008 | `973b74a` | `#15257` | Skipped | `fix(llvm): guard std reverse_bits input on x86-64 (#15257)` — upstream subsystem fix (`llvm`); not in `bv2emit`. |
+| 009 | `19a03eb` | `#15272` | Skipped | `refactor(drive): drop _v2 suffix from lint dispatch helpers (#15272)` — upstream internal refactor (`drive`); not in `bv2emit`. |
+| 010 | `4fb8861` | `#15281` | Skipped | `refactor(backend/codegen): reuse shared math and bit helpers (#15281)` — upstream internal refactor (`backend/codegen`); not in `bv2emit`. |
+| 011 | `9ae83cb` | `#15282` | Skipped | `refactor(linker/core): share is_bitcode and incr_slab_size (#15282)` — upstream internal refactor (`linker/core`); not in `bv2emit`. |
+| 012 | `d84471d` | `#15283` | Skipped | `fix(backend): add checked Func.const_bytes for lowering (#15283)` — `backend/ir` checked `Func.const_bytes` helper for ARM64/x64 lowering; no `Func.consts` lowering table in `bv2emit`. |
+| 013 | `f1ea179` | `#15290` | Skipped | `test(ui/web): split surface_tests.blood into 3 files (#15290)` — upstream test split/dedup/coverage (`ui/web`); not in `bv2emit`. |
+| 014 | `823e61a` | `#15287` | Skipped | `fix(query): sort same-phase SCC members canonically (#15287)` — upstream subsystem fix (`query`); not in `bv2emit`. |
+| 015 | `d43ef2f` | `#15270` | Skipped | `test(http): deduplicate server tests (#15270)` — upstream test split/dedup/coverage (`http`); not in `bv2emit`. |
+| 016 | `0234807` | `#15274` | Skipped | `test(bgrep): deduplicate remaining walk test helpers (#15274)` — upstream test split/dedup/coverage (`bgrep`); not in `bv2emit`. |
+| 017 | `dfcc96f` | `#15271` | Skipped | `fix(bawk2): keep invalid escape slashes and sticky regex pins (#15271)` — upstream subsystem fix (`bawk2`); not in `bv2emit`. |
+| 018 | `61bb355` | `#15295` | Skipped | `refactor(emit): add 1-seed bridge for two stage_cone roots (#15295)` — upstream internal refactor (`emit`); not in `bv2emit`. |
+| 019 | `50815b8` | `#15297` | Skipped | `docs(std.url): note push_query writes no separator (#15297)` — docs-only upstream edit (`std.url`); not in `bv2emit`. |
+| 020 | `2c8292e` | `#15286` | Skipped | `fix(bsqlite): match SQLite 3.55.0 JSON1 path-key escapes (#15286)` — upstream subsystem fix (`bsqlite`); not in `bv2emit`. |
+| 021 | `79442b0` | `#15298` | Skipped | `fix(backend/ll): validate special globals and ctor scan (#15298)` — `backend/ll/import` `@llvm.used`/`@llvm.global_ctors` validation and relocation indexing; no LLVM IR importer in `bv2emit`. |
+| 022 | `d3f6683` | `#15300` | Skipped | `refactor(linker/ar): share member header and span helpers (#15300)` — upstream internal refactor (`linker/ar`); not in `bv2emit`. |
+| 023 | `953cac2` | `#15302` | Skipped | `fix(ui): skip caching failed host text-measure replies (#15302)` — upstream subsystem fix (`ui`); not in `bv2emit`. |
+| 024 | `98fbaff` | `#15291` | Skipped | `perf(bsort): always-inline key_ignored and key_skip_ignored (#15291)` — upstream performance optimization (`bsort`); not in `bv2emit`. |
+| 025 | `ba6e8b6` | `#15306` | Skipped | `refactor(emit): rename ConductBuildOptions to BuildOptions (#15306)` — upstream internal refactor (`emit`); not in `bv2emit`. |
+| 026 | `45541b4` | `#15304` | Skipped | `refactor(semver): deduplicate helpers and clarify docs (#15304)` — upstream internal refactor (`semver`); not in `bv2emit`. |
+| 027 | `439aaf4` | `#15289` | Skipped | `perf(query): parallelize BFS obs-rank and reader scan in intern (#15289)` — upstream performance optimization (`query`); not in `bv2emit`. |
+| 028 | `2ffdcad` | `#15313` | Skipped | `test(ui): split slab_layout_tests.blood into 4 files (#15313)` — upstream test split/dedup/coverage (`ui`); not in `bv2emit`. |
+| 029 | `fac5eef` | `#15311` | Skipped | `fix(ingest,drive): omit inline tests in ordinary builds (#15311)` — upstream subsystem fix (`ingest,drive`); not in `bv2emit`. |
+| 030 | `ed1e82d` | `#15280` | **Ported** | `fix(backend/ll): cap constant expression depth at 128 (#15280)` — Clean-room ported `MAX_CONST_DEPTH = 128` iterative pre-parse JSON nesting guard `check_json_nesting_depth` into `bv2_ir_v2.py` (`parse_bv2_ir_v2_bytes`, `unpack_bv2_ir_v2_bundle`) and `_check_json_text_depth` into `slsa_provenance_v1._parse_json_bounded` so deeply nested payloads fail closed with `ValueError` instead of `RecursionError` (no LLVM IR constant importer in `bv2emit`). |
+| 031 | `e46afc0` | `#15317` | Skipped | `fix(backend): enforce FrameAddr depth cap on all IR paths (#15317)` — `Op.FrameAddr` depth cap across unreachable blocks/`interp`/`ll/export`; `bv2_ir_v2` has no `FrameAddr`/`llvm.frameaddress` IR node (matches Wave N8 `#15251`). |
+| 032 | `0a327b1` | `#15228` | Skipped | `fix(rt/slab): reap empty owned slabs and tag macOS mmap (#15228)` — upstream subsystem fix (`rt/slab`); not in `bv2emit`. |
+| 033 | `9b947e9` | `#15329` | Skipped | `docs(guide): update http capability and grant examples (#15329)` — docs-only upstream edit (`guide`); not in `bv2emit`. |
+| 034 | `d66ce18` | `#15006` | Skipped | `perf(cfg): skip unchanged tables and clones in compact (#15006)` — upstream performance optimization (`cfg`); not in `bv2emit`. |
+| 035 | `339bfaa` | `#15341` | Skipped | `fix(tools/mcp-conformance): wire crypto.Crypto for OAuth PKCE (#15341)` — upstream subsystem fix (`tools/mcp-conformance`); not in `bv2emit`. |
+| 036 | `2661d03` | `#15339` | Skipped | `docs(compiler): refresh stale codename and syntax comments (#15339)` — docs-only upstream edit (`compiler`); not in `bv2emit`. |
+| 037 | `4e622c2` | `#15338` | Skipped | `test(ui): cover MemoBook seed_bytes cap and refresh comment (#15338)` — upstream test split/dedup/coverage (`ui`); not in `bv2emit`. |
+| 038 | `441eb74` | `#15103` | Skipped | `fix(check,ir): clarify untyped-dot catch and fallback hints (#15103)` — upstream subsystem fix (`check,ir`); not in `bv2emit`. |
+| 039 | `0e08d0a` | `#15041` | Skipped | `refactor(drive_core,emit): share staticlib library search (#15041)` — upstream internal refactor (`drive_core,emit`); not in `bv2emit`. |
+| 040 | `85af09c` | `#15334` | Skipped | `refactor(linker/driver): share incremental batch limit check (#15334)` — upstream internal refactor (`linker/driver`); not in `bv2emit`. |
+| 041 | `e90ae4a` | `#15335` | Already-solved | `fix(linker/driver): share script comment scan and reject NUL (#15335)` — `bv2parse.parse_bv2` (`#14769`) and `bv2_ir_v2.{_check_raw_binary_header_and_nul,_check_str_header_and_nul}` (`#14678`) already reject NUL bytes at entry (no ELF/Mach-O linker script parser in `bv2emit`). |
+| 042 | `6d06143` | `#15336` | Skipped | `fix(linker/macho): check TLV template bounds in layout (#15336)` — `linker/macho` TLV template `max_bss_bytes` check in layout; no Mach-O linker layout engine in `bv2emit`. |
+| 043 | `b40accd` | `#15340` | Skipped | `fix(rt): keep active slab and chunk cursor in trim_heap (#15340)` — upstream subsystem fix (`rt`); not in `bv2emit`. |
+| 044 | `54c6c35` | `#15309` | Already-solved | `fix(query): unlink orphaned memo.tmp on install failure (#15309)` — `workspace_setup.write_atomic` already wraps temp-file write/`fchmod`/`os.replace` in `try ... finally: os.unlink(tmp_name)` so failed installs never leave orphaned temp files; verified by `test_15309_write_atomic_cleans_orphan_tmp_on_replace_failure` (no compiler `query/log.blood` `memo.pack` in `bv2emit`). |
+| 045 | `3748ea1` | `#14422` | Skipped | `feat(pkg,emit): add Link.public_include_dirs for FFI headers (#14422)` — upstream feature addition (`pkg,emit`); not in `bv2emit`. |
+| 046 | `64cfc4f` | `#15333` | Skipped | `refactor(backend): reuse std saturating_add and Vec.filled (#15333)` — upstream internal refactor (`backend`); not in `bv2emit`. |
+| 047 | `7fa884e` | `#15238` | Skipped | `perf(ui): defer accessibility sync until AT activates (#15238)` — upstream performance optimization (`ui`); not in `bv2emit`. |
+| 048 | `716821c` | `#15050` | Skipped | `perf(check): skip closure-free env.sigs in closure walks (#15050)` — upstream performance optimization (`check`); not in `bv2emit`. |
+| 049 | `949bf90` | `#15346` | Skipped | `perf(verify): compact and skip redundant liveness SCC dedup (#15346)` — upstream performance optimization (`verify`); not in `bv2emit`. |
+| 050 | `a9867e4` | `#15330` | Skipped | `perf(drive_core): reuse clang dirents for aliased PATH dirs (#15330)` — upstream performance optimization (`drive_core`); not in `bv2emit`. |
+| 051 | `46f4534` | `#15343` | **Ported** | `fix(linker/wasm): refuse LLVM bitcode in object ingest (#15343)` — Clean-room ported raw (`BC\xc0\xde`) and wrapper (`\xde\xc0\x17\x0b`) LLVM bitcode refusal via `bv2_ir_v2.is_llvm_bitcode` and `BINARY_MAGIC_HEADERS` (checked both raw and post-BOM before UTF-8 decode; truncated 3-byte `BC\xc0` returns `False` from `is_llvm_bitcode`). |
+| 052 | `2942706` | `#15347` | Skipped | `fix(backend/x64): bound total TPDE stack frame at 2 GiB (#15347)` — `backend/x64/tpde` 2 GiB stack frame cap; no TPDE native x86-64 emitter in `bv2emit`. |
+| 053 | `30befbd` | `#15348` | Skipped | `fix(tools/bbtool): length-frame bench cache keys and records (#15348)` — `tools/bbtool` length-framed `bench_cache` / `bench_realc` cache keys; `Tier5CasIndex` keys blobs directly by raw payload SHA-256 (no delimiter-concatenated cache keys in `bv2emit`). |
+| 054 | `544dd98` | `#15345` | Skipped | `fix(bdev/ci): expand select-tests prefixes for native files (#15345)` — upstream subsystem fix (`bdev/ci`); not in `bv2emit`. |
+| 055 | `86bea42` | `#15316` | Skipped | `feat(lint): emit optional stem and name_rule in lint --json (#15316)` — upstream feature addition (`lint`); not in `bv2emit`. |
+| 056 | `747dfe2` | `#15349` | Skipped | `fix(query): poison recorder on SigsView lineage mismatch (#15349)` — upstream subsystem fix (`query`); not in `bv2emit`. |
+| 057 | `1bb58d9` | `#15352` | Skipped | `fix(sql): reject ident holes in spans and merged placeholders (#15352)` — `pkg/sql` `Query.build` ident-hole/placeholder boundary checks; no SQL query builder in `bv2emit`. |
+| 058 | `87108e1` | `#15350` | Skipped | `test(ui/mac): split mac_shell_tests.blood into 4 files (#15350)` — upstream test split/dedup/coverage (`ui/mac`); not in `bv2emit`. |
+| 059 | `2eee8b7` | `#15193` | Skipped | `bench(ui-live): add live UI workload suite and ABBA runner (#15193)` — upstream benchmark harness change (`ui-live`); not in `bv2emit`. |
+| 060 | `b3b6063` | `#15344` | Skipped | `chore(llvm,diff-fuzz): tighten backtrace image-id checks (#15344)` — upstream repo chore/allowlist (`llvm,diff-fuzz`); not in `bv2emit`. |
+| 061 | `7c01fd3` | `#15301` | Skipped | `feat(bdev/ci): credit stem-matched leaf renames in ratchet (#15301)` — upstream feature addition (`bdev/ci`); not in `bv2emit`. |
+| 062 | `cc427bb` | `#15299` | Skipped | `fix(backend/ll): reject non-scalar vector lane types (#15299)` — `backend/ll/import` fixed-vector lane type check; no LLVM IR vector type importer in `bv2emit`. |
+| 063 | `f4c584e` | `#15312` | Skipped | `test(http): deduplicate uring exchange tests (#15312)` — upstream test split/dedup/coverage (`http`); not in `bv2emit`. |
+| 064 | `9c0701b` | `#15325` | Skipped | `test(mcp): deduplicate http tests (#15325)` — upstream test split/dedup/coverage (`mcp`); not in `bv2emit`. |
+| 065 | `e9dc853` | `#15327` | Skipped | `refactor(emit): add 1-seed bridge for five stage_cone roots (#15327)` — upstream internal refactor (`emit`); not in `bv2emit`. |
+| 066 | `e6635a0` | `#15279` | Skipped | `fix(print): preserve let-else parens and bare const pats (#15279)` — upstream subsystem fix (`print`); not in `bv2emit`. |
+| 067 | `5fe4f25` | `#15323` | Skipped | `fix(html): handle escaped script and plaintext elements (#15323)` — upstream subsystem fix (`html`); not in `bv2emit`. |
+| 068 | `ffa101e` | `#15337` | Skipped | `fix(fuzzy): cap rank heap init, mask SIMD tail, and clean up (#15337)` — upstream subsystem fix (`fuzzy`); not in `bv2emit`. |
+| 069 | `d59c051` | `#15353` | Skipped | `refactor(drive): rename dispatch_query_v2 to dispatch_query (#15353)` — upstream internal refactor (`drive`); not in `bv2emit`. |
+| 070 | `d671d87` | `#15267` | Skipped | `feat(bdev): add bench-verb-sweep and verb-matrix validator (#15267)` — upstream feature addition (`bdev`); not in `bv2emit`. |
+| 071 | `20bfd9d` | `#15319` | Skipped | `fix(tools/bb): reject ignored flags in fuzz and diff-opt (#15319)` — upstream subsystem fix (`tools/bb`); not in `bv2emit`. |
+| 072 | `80f3586` | `#15320` | Skipped | `refactor(backend/ll): share CRC32 and x86 synth helpers (#15320)` — upstream internal refactor (`backend/ll`); not in `bv2emit`. |
+| 073 | `0720dc7` | `#15332` | Skipped | `fix(backend/ir): bound slot and const remap in compact (#15332)` — `backend/ir/compact` `cmp_map_id` and `CmpMaps` slicing bounds; no IR compactor in `bv2emit`. |
+| 074 | `ac255bc` | `#15237` | Skipped | `perf(drive): box K2Def body and build read indexes lazily (#15237)` — upstream performance optimization (`drive`); not in `bv2emit`. |
+| 075 | `4e1a6b0` | `#15308` | Skipped | `fix(rewrite): allow retired .Blood renames on surviving owners (#15308)` — upstream subsystem fix (`rewrite`); not in `bv2emit`. |
+| 076 | `0a138ac` | `#15365` | Skipped | `refactor(eval): forward plan helpers and seal derive_sealed (#15365)` — upstream internal refactor (`eval`); not in `bv2emit`. |
+| 077 | `e4d2c98` | `#15359` | Skipped | `fix(bawk2): refresh array cache bytes and split-all sentinel (#15359)` — upstream subsystem fix (`bawk2`); not in `bv2emit`. |
+| 078 | `ef3a937` | `#15266` | Skipped | `fix(rewrite): report all drop-batches blockers per manifest (#15266)` — upstream subsystem fix (`rewrite`); not in `bv2emit`. |
+| 079 | `18ed083` | `#15387` | Skipped | `bench(ui-live): add stream_16_prose workload mode (#15387)` — upstream benchmark harness change (`ui-live`); not in `bv2emit`. |
+| 080 | `1606910` | `#15373` | Skipped | `perf(query): cache packed output length on staged BlobRef (#15373)` — upstream performance optimization (`query`); not in `bv2emit`. |
+| 081 | `ce17ccb` | `#15356` | Skipped | `fix(rt/slab): reap empty SLAB_AVAIL and fix chunk-cap race (#15356)` — upstream subsystem fix (`rt/slab`); not in `bv2emit`. |
+| 082 | `28cfa59` | `#15364` | Skipped | `fix(linker/host): separate Mach-O lookup cache search modes (#15364)` — upstream subsystem fix (`linker/host`); not in `bv2emit`. |
+| 083 | `f0e08f2` | `#15383` | Skipped | `fix(backend/ll): validate constant bitcast source operands (#15383)` — `backend/ll/import` constant `bitcast` operand type checks; no LLVM IR constant `bitcast` importer in `bv2emit`. |
+| 084 | `d8b9702` | `#15384` | Skipped | `refactor(linker/ar): reuse gnu_special and check_span helpers (#15384)` — upstream internal refactor (`linker/ar`); not in `bv2emit`. |
+| 085 | `1af590c` | `#15382` | Skipped | `fix(win): seal std-store for unpackaged blood.exe in proof (#15382)` — upstream subsystem fix (`win`); not in `bv2emit`. |
+| 086 | `642d4e1` | `#15360` | Skipped | `fix(check): apply refinement coercion on assignment (#15360)` — upstream subsystem fix (`check`); not in `bv2emit`. |
+| 087 | `6afaf1e` | `#15363` | Skipped | `fix(ui/ios): define blood_ui_font on iOS host (#15363)` — upstream subsystem fix (`ui/ios`); not in `bv2emit`. |
+| 088 | `91cdf4c` | `#15388` | Skipped | `perf(llvm): emit allocator invariants for std.Box.new (#15388)` — upstream performance optimization (`llvm`); not in `bv2emit`. |
+| 089 | `4e9a104` | `#15395` | Skipped | `perf(sync,ir): inline borrow_backing and sig_hop leaf chains (#15395)` — upstream performance optimization (`sync,ir`); not in `bv2emit`. |
+| 090 | `04941e1` | `#15390` | Skipped | `fix(sql): scan SQLite named-parameter paren suffixes (#15390)` — upstream subsystem fix (`sql`); not in `bv2emit`. |
+| 091 | `c207001` | `#15396` | Skipped | `chore(kaizen): allowlist pkg/ui/mac/shaders_ios.metallib (#15396)` — upstream repo chore/allowlist (`kaizen`); not in `bv2emit`. |
+| 092 | `8d70ef8` | `#15404` | Skipped | `fix(pg): invalidate stmt cache on COPY drain and cancel writes (#15404)` — upstream subsystem fix (`pg`); not in `bv2emit`. |
+| 093 | `361a749` | `#15379` | Skipped | `test(http): deduplicate outbound reactor tests (#15379)` — upstream test split/dedup/coverage (`http`); not in `bv2emit`. |
+| 094 | `eabe25b` | `#15380` | Skipped | `test(xz): deduplicate encode tests (#15380)` — upstream test split/dedup/coverage (`xz`); not in `bv2emit`. |
+| 095 | `4e18096` | `#15391` | Skipped | `refactor(brotli): replace dict sentinels and prune dead code (#15391)` — upstream internal refactor (`brotli`); not in `bv2emit`. |
+| 096 | `22b0158` | `#15399` | Skipped | `refactor(linker/driver): share replaced-shard ordering setup (#15399)` — upstream internal refactor (`linker/driver`); not in `bv2emit`. |
+| 097 | `3c753c7` | `#15400` | Skipped | `refactor(backend): reuse std mul_wide and saturating_add (#15400)` — upstream internal refactor (`backend`); not in `bv2emit`. |
+| 098 | `46cff92` | `#15357` | Skipped | `fix(workspace,bdev): treat *_spec.blood as production source (#15357)` — upstream subsystem fix (`workspace,bdev`); not in `bv2emit`. |
+| 099 | `c60ee28` | `#15401` | Skipped | `perf(query): compact OutObs, InObs, and ObsHit for member reads (#15401)` — upstream performance optimization (`query`); not in `bv2emit`. |
+| 100 | `515ea32` | `#15310` | Skipped | `fix(std.rt): detect ASan without dlsym on Apple apps (#15310)` — upstream subsystem fix (`std.rt`); not in `bv2emit`. |
+| 101 | `471c080` | `#15355` | Skipped | `fix(check): park held values across defer block exits (#15355)` — upstream subsystem fix (`check`); not in `bv2emit`. |
+| 102 | `513e370` | `#15361` | Skipped | `fix(backend): preserve address spaces and check pre-opt (#15361)` — upstream subsystem fix (`backend`); not in `bv2emit`. |
+| 103 | `4813093` | `#15362` | Skipped | `fix(backend): fix PTX param extension and i128 legalization (#15362)` — upstream subsystem fix (`backend`); not in `bv2emit`. |
+| 104 | `357ee3b` | `#15412` | Skipped | `fix(lint): exclude verify.Model.check from AssertlessTest (#15412)` — upstream subsystem fix (`lint`); not in `bv2emit`. |
+| 105 | `cf7ff9c` | `#15409` | Skipped | `fix(backend/ll): hide lazily declared libm imports from lookup (#15409)` — upstream subsystem fix (`backend/ll`); not in `bv2emit`. |
+| 106 | `3aabeb1` | `#15410` | Skipped | `refactor(tools/ldoracle): share Mach-O load-command helpers (#15410)` — upstream internal refactor (`tools/ldoracle`); not in `bv2emit`. |
+| 107 | `1d111a6` | `#15213` | Skipped | `feat(compiler): add --linker flag and BLOOD_LINKER (#15213)` — upstream feature addition (`compiler`); not in `bv2emit`. |
+| 108 | `1f57652` | `#15371` | Skipped | `perf(ui): fast-path hover, sidecars, and last_runs (#15371)` — upstream performance optimization (`ui`); not in `bv2emit`. |
+| 109 | `a306149` | `#15413` | Skipped | `refactor(codec): use one-shot BLAKE3 CV helper for stems (#15413)` — upstream internal refactor (`codec`); not in `bv2emit`. |
+| 110 | `e6f6b3f` | `#15420` | Skipped | `perf(http/server): track dirty pipes for PipeLane refill (#15420)` — upstream performance optimization (`http/server`); not in `bv2emit`. |
+| 111 | `4940b85` | `#15389` | Skipped | `feat(rewrite): chain .Replace release steps in memory (#15389)` — upstream feature addition (`rewrite`); not in `bv2emit`. |
+| 112 | `39bac25` | `#15381` | Skipped | `fix(linker/host): skip .tbd.tbd probe and charge reexport bytes (#15381)` — upstream subsystem fix (`linker/host`); not in `bv2emit`. |
+| 113 | `885a79d` | `#15424` | Skipped | `refactor(tools/bbtool): reuse std.u64.saturating_add (#15424)` — upstream internal refactor (`tools/bbtool`); not in `bv2emit`. |
+| 114 | `88a0b73` | `#15425` | Skipped | `fix(backend/ll): reject non-sized array element types (#15425)` — `backend/ll/import` array element sizedness check; no LLVM IR importer in `bv2emit`. |
+| 115 | `eb2de70` | `#15428` | Skipped | `refactor(ingest): rename stage_v3 and sv3 helpers to stage (#15428)` — upstream internal refactor (`ingest`); not in `bv2emit`. |
+| 116 | `707f377` | `#15440` | Skipped | `fix(bdev/bench): skip verb-sweep in --suite all without PMU (#15440)` — upstream subsystem fix (`bdev/bench`); not in `bv2emit`. |
+| 117 | `9b5085e` | `#15439` | Skipped | `fix(ci): map cache_key_tests.blood in ci-host-test-inputs.tsv (#15439)` — upstream subsystem fix (`ci`); not in `bv2emit`. |
+| 118 | `3cb2548` | `#15375` | Skipped | `refactor(query): cache empty diag digest and use direct Eq (#15375)` — upstream internal refactor (`query`); not in `bv2emit`. |
+| 119 | `4351eab` | `#15411` | Skipped | `fix(backend/ir): guard switch remap and dead PtrAdd index (#15411)` — `backend/ir/compact` switch remap and dead `PtrAdd` index guard; no IR compactor in `bv2emit`. |
+| 120 | `b551188` | `#15433` | Skipped | `fix(backend/codegen): check overflow in TpdeSlots.alloc (#15433)` — `backend/codegen` `TpdeSlots.alloc` `u64` overflow guard; no TPDE stack-slot allocator in `bv2emit`. |
+| 121 | `6847726` | `#15434` | Skipped | `fix(backend/ir): skip global names in declare_inline_asm (#15434)` — `backend/ir` `declare_inline_asm` global-name collision check; no inline-asm declaration synthesizer in `bv2emit`. |
+| 122 | `f68ccd6` | `#15435` | Skipped | `refactor(linker/ar): share record_gnu_special and std search (#15435)` — upstream internal refactor (`linker/ar`); not in `bv2emit`. |
+| 123 | `1f4d0dc` | `#14987` | Already-solved | `fix(llvm,wasm): retire trap latch on inline B32 traps (#14987)` — All WAT `(unreachable)` sites emitted by `bv2_ir_v2` route through `emit_wat_abort_trap` (`#14529`), which already emits `(local.set $trap_latch (i32.const 0))` immediately before `(unreachable)`; verified by `test_14987_wat_emits_latch_retire_before_every_unreachable` (no inline B32 C-FFI glue in `bv2emit`). |
+| 124 | `5f30e2b` | `#15374` | Skipped | `refactor(compiler): drop unused helpers and dead enum variants (#15374)` — upstream internal refactor (`compiler`); not in `bv2emit`. |
+| 125 | `5bb92d7` | `#15392` | Skipped | `refactor(query): wrap std_proof_lease in an owned handle (#15392)` — upstream internal refactor (`query`); not in `bv2emit`. |
+| 126 | `79de615` | `#15393` | Skipped | `fix(eval,runner): report enum variant on VM test errors (#15393)` — upstream subsystem fix (`eval,runner`); not in `bv2emit`. |
+| 127 | `a29b4f2` | `#15448` | Skipped | `chore(ui): assert memo_find on swap and update Vec.cap comments (#15448)` — upstream repo chore/allowlist (`ui`); not in `bv2emit`. |
+| 128 | `3f10257` | `#15394` | Skipped | `feat(drive,emit,llvm): allow --trap brief with --symbols (#15394)` — upstream feature addition (`drive,emit,llvm`); not in `bv2emit`. |
+| 129 | `032d502` | `#15408` | Skipped | `fix(tasks): require worker completion on parallel scope exit (#15408)` — `std.tasks` parallel scope worker completion/fatal-trap check; no Blood task runtime in `bv2emit`. |
+| 130 | `d4aa6b9` | `#15422` | Skipped | `fix(diag): add receiver-gated hint for .enumerate() (#15422)` — upstream subsystem fix (`diag`); not in `bv2emit`. |
+| 131 | `ae380b0` | `#15426` | Skipped | `test(http): deduplicate stream client tests (#15426)` — upstream test split/dedup/coverage (`http`); not in `bv2emit`. |
+| 132 | `8d9c036` | `#15429` | Skipped | `test(xz): deduplicate stream sink tests (#15429)` — upstream test split/dedup/coverage (`xz`); not in `bv2emit`. |
+| 133 | `b58f21e` | `#15406` | Skipped | `fix(drive,store_v2): decouple pack caps from MAX_OBJECT (#15406)` — `drive`/`store_v2` checkout/backing pack cap decoupling (`512 MiB`/`256 MiB`); no `store_v2` catalog pack in `bv2emit`. |
+| 134 | `709f61a` | `#15447` | Skipped | `fix(http/server): normalize max_conns 0 in serve_handler (#15447)` — `pkg/http/server` `max_conns == 0` normalization; no HTTP server reactor in `bv2emit`. |
+| 135 | `8ecaacb` | `#15397` | Skipped | `refactor(query): use direct borrows in close, ebr, and lanes (#15397)` — upstream internal refactor (`query`); not in `bv2emit`. |
+| 136 | `6ad8915` | `#15128` | Skipped | `test(drive): add CLI verb perf-matrix drift test (#15128)` — upstream test split/dedup/coverage (`drive`); not in `bv2emit`. |
+| 137 | `233aeab` | `#15423` | Skipped | `fix(linker/driver): reject inapplicable target options (#15423)` — `linker/driver` symmetric ELF/Mach-O/Wasm option validation; no native linker driver in `bv2emit`. |
+| 138 | `4e4036c` | `#15443` | Skipped | `refactor(backend): reuse std saturating_add at inline sites (#15443)` — upstream internal refactor (`backend`); not in `bv2emit`. |
+| 139 | `02688c5` | `#15432` | Skipped | `fix(backend): align zeroext precedence and tail-call ret mask (#15432)` — `backend` ARM64/x64 `zeroext`-over-`signext` precedence and tail-call return-ext mask; no native codegen backend in `bv2emit`. |
+| 140 | `03f3299` | `#15450` | Skipped | `fix(bsqlite): enforce record budget on virtual-table DML (#15450)` — `pkg/bsqlite` `MAX_BUFFERED_RECORD` enforcement on FTS5 virtual-table DML; no embedded SQLite engine in `bv2emit`. |
+| 141 | `9048f21` | `#15010` | Skipped | `feat(prove): keep add slack, BitNot spans, and PlusK wrap cap (#15010)` — upstream feature addition (`prove`); not in `bv2emit`. |
+| 142 | `4169400` | `#15430` | Skipped | `fix(check): allow pattern views from thin-deref temp roots (#15430)` — upstream subsystem fix (`check`); not in `bv2emit`. |
+| 143 | `692cc4b` | `#15454` | Skipped | `fix(ui/text): defer measure cache compaction until probe passes (#15454)` — upstream subsystem fix (`ui/text`); not in `bv2emit`. |
+| 144 | `8aeafbd` | `#15437` | Skipped | `perf(audio): reuse FftPlan in Convolver and StereoConvolver (#15437)` — upstream performance optimization (`audio`); not in `bv2emit`. |
+| 145 | `64c674a` | `#15452` | Skipped | `fix(backend/opt): check address spaces in rodata dedup and DCE (#15452)` — `backend/opt` address-space checks in LTO rodata dedup and DCE; no LTO/DCE optimizer in `bv2emit`. |
+| 146 | `175b99e` | `#15453` | Skipped | `refactor(tools/bld): share incremental patch dispatch (#15453)` — upstream internal refactor (`tools/bld`); not in `bv2emit`. |
+| 147 | `a4de246` | `#15436` | Skipped | `perf(math): use division-free table-driven kernel in std.f64.ln (#15436)` — upstream performance optimization (`math`); not in `bv2emit`. |
+
+## `Blood 0.0.28` Security Advisory Audit (`NXH-W9-01` / Video 35)
+
+- **Pin gap verified (`2027-01-02`):**
+  - `projects/bloodv2/.github/release/seed.json` currently pins compiler bootstrap seed tag **`v0.0.28`**, and Video 35 reference `Heman10x-NGU/llama.blood` also targets **`Blood 0.0.28`**.
+  - Upstream `anomalyco/blood` `dev` at `a4de24694d83140db877dad64d166f2b31c848f4` already pins **`v0.0.30`** in `.github/release/seed.json`.
+  - Release tag ancestry checked via GitHub API: `v0.0.28` (`c3b7430d145ebedb7248e0b92a86780d14c8c211`) is a direct ancestor of `c69647847651` (`1749` ahead, `0` behind); release tag `v0.0.30` (`c28f09053cb2fdabfd3bd6ee6aa8222ad3614309`) is on a release branch diverged from `dev` `a4de24694d83` (`1185` ahead, `20` behind).
+  - **Bootstrap upgrade gate:** `.github/release/seed.json` is intentionally **not** bumped in Wave W9-A without downloading, verifying SHA-256 checksums, and running multi-OS compiler bootstrap checks for `v0.0.30`. Experimental Blood remains `default_enabled: false` on Windows.
+- **Published upstream GitHub Security Advisories affecting `<= 0.0.28` (15 total; `cve_id` unassigned in GitHub API snapshot — no CVE numbers invented):**
+
+| GHSA ID | Severity | Affected → Patched | Summary |
+|---|---|---|---|
+| `GHSA-mq3g-3x9j-x2rh` | critical | `<= 0.0.28` → `0.0.29` | `pkg/tls/awslc` does not enforce signature-digest or minimum RSA key-size checks on peer chains |
+| `GHSA-q227-638j-wvfx` | critical | `<= 0.0.28` → `0.0.29` | `bsqlite` `sqlite3_log` forwards SQLite format strings directly to libc `vsnprintf` |
+| `GHSA-rfwf-qxc5-m37h` | high | `<= 0.0.28` → `0.0.29` | `pkg/kv` `WriteTx` overlay uses a fixed-seed linear-probing hash table for caller keys |
+| `GHSA-g7fm-gc7q-44g5` | high | `<= 0.0.28` → `0.0.29` | `pkg/sql` boolean clause combinators omit outer parentheses around OR groups |
+| `GHSA-6cm7-gxgr-vvg9` | high | `<= 0.0.28` → `0.0.29` | Release scripts interpolate unvalidated manifest fields and use a predictable seed directory |
+| `GHSA-6gpg-65jr-9r2f` | high | `<= 0.0.28` → `0.0.29` | Windows installer lacks strict `-Version` validation and uninstaller `-PurgeCache` follows junctions |
+| `GHSA-fh5c-w35h-j4m2` | high | `<= 0.0.28` → `0.0.29` | `pkg/http/h2` and `pkg/grpc` do not bound aggregate retained inbound headers across open streams |
+| `GHSA-mqvp-pjv7-rg64` | high | `<= 0.0.28` → `0.0.29` | `pkg/git` parses commit and tag headers with last-wins semantics instead of positional order |
+| `GHSA-g8fj-h9pw-wf75` | medium | `<= 0.0.28` → `0.0.29` | `pkg/grpc` and `pkg/jwt` index untrusted stream IDs and JSON keys in unseeded Map/Set |
+| `GHSA-7gx4-v2c3-hjjc` | medium | `<= 0.0.28` → `0.0.29` | `blood rewrite --apply` can execute filter commands from a repository's `.git/config` |
+| `GHSA-v33x-2cfc-g365` | low | `<= 0.0.28` → `0.0.29` | `pkg/quic` indexes peer-chosen connection IDs in an unseeded `std.Map` |
+| `GHSA-q6xh-4cr9-gqgc` | high | `<= 0.0.29` → `0.0.30` | Rebinding a borrowed-mode local can leave inline slot borrows active in safe code |
+| `GHSA-44pw-pmqq-h9f9` | high | `<= 0.0.29` → `0.0.30` | `pkg/grammar` tag-dispatch table grows quadratically with exclude and trigger length |
+| `GHSA-jrgg-cg7q-72fw` | medium | `<= 0.0.29` → `0.0.30` | `pkg/walk` ignore-file glob scanning can stall on crafted brace groups or unclosed classes |
+| `GHSA-rc92-4mg4-7277` | medium | `<= 0.0.29` → `0.0.30` | Non-Windows AArch64 builds with Clang 16 or 17 lack inline stack-probe support |
+
 ## New Modules
 
 - **`tools/bv2emit/bv2_ir_v2.py` (`NXH-OSS-03`):** Rich IR v2 supporting `struct` records (including 0-field unit structs), tagged `enum` variants (with static edge pruning), fuel-bounded `while`/`for` loops (`<= 1_000_000`), checked `Scalar.range` casts, finite IEEE-754 float ops, `wasm32`-safe `u8`/`u16` narrow shifts, UTF-8 string constants, transparent C wrappers, content-addressed bundle pack/verify, and `@generated sha256:<hex>` stamps (`adapter_stamp.py` / `BV2-ENT-19`), transpiling to all **20 canonical `BV2-IR` targets** (`rust`, `rust_nostd`, `c`, `c_freestanding`, `cpp`, `go`, `ts`, `python`, `java`, `csharp`, `zig`, `wgsl`, `sql`, `powershell`, `wat`, `glsl`, `llvm_ir`, `sh`, `awk`, `x86_64_asm`) plus `js` legacy alias. (Coexists alongside legacy `bv2ir_v2.py`.)
@@ -443,6 +626,6 @@ Every commit in `anomalyco/blood` `01e26e9597d0fa5f31b799b563dcc3cc8ca858d2..c69
 
 ```powershell
 Set-Location projects/bloodv2
-python -m unittest tools/bv2emit/test_bv2_ir_v2_all20_and_89c3c31.py tools/bv2emit/test_bv2_ir_v2_and_wizard.py tools/bv2emit/test_upstream_11193cb_sync.py tools/bv2emit/test_upstream_01e26e9_sync.py tools/bv2emit/test_upstream_c696478_sync.py
+python -m unittest tools/bv2emit/test_bv2_ir_v2_all20_and_89c3c31.py tools/bv2emit/test_bv2_ir_v2_and_wizard.py tools/bv2emit/test_upstream_11193cb_sync.py tools/bv2emit/test_upstream_01e26e9_sync.py tools/bv2emit/test_upstream_c696478_sync.py tools/bv2emit/test_upstream_a4de246_sync.py
 python -m unittest discover -s tools/bv2emit -p "test_*.py"
 ```

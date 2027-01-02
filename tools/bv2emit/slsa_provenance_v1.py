@@ -142,10 +142,38 @@ def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _check_json_text_depth(text: str, *, max_depth: int) -> None:
+    """Iterative pre-parse container nesting guard preventing RecursionError (#15280, CWE-400)."""
+    depth = 0
+    in_str = False
+    escape = False
+    for ch in text:
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in ("{", "["):
+            depth += 1
+            if depth > max_depth:
+                raise ValueError(f"JSON nesting depth exceeds {max_depth} (CWE-400)")
+        elif ch in ("}", "]"):
+            depth -= 1
+            if depth < 0:
+                raise ValueError("unbalanced JSON closing delimiter (CWE-400)")
+
+
 def _parse_json_bounded(raw: bytes, *, max_bytes: int = MAX_JSON_BYTES, max_depth: int = MAX_JSON_DEPTH) -> Any:
     if len(raw) > max_bytes:
         raise ValueError(f"JSON payload exceeds {max_bytes} bytes (CWE-400)")
     text = raw.decode("utf-8")
+    # Container depth is 1-based while `_check_json_depth` indexes the root object at 0.
+    _check_json_text_depth(text, max_depth=max_depth + 1)
     obj = json.loads(
         text,
         parse_constant=_reject_json_constant,
