@@ -132,11 +132,25 @@ def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"invalid JSON constant {token!r}")
 
 
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Fail closed on duplicate JSON object keys (#14912)."""
+    out: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON object key rejected (#14912): {key!r}")
+        out[key] = val
+    return out
+
+
 def _parse_json_bounded(raw: bytes, *, max_bytes: int = MAX_JSON_BYTES, max_depth: int = MAX_JSON_DEPTH) -> Any:
     if len(raw) > max_bytes:
         raise ValueError(f"JSON payload exceeds {max_bytes} bytes (CWE-400)")
     text = raw.decode("utf-8")
-    obj = json.loads(text, parse_constant=_reject_json_constant)
+    obj = json.loads(
+        text,
+        parse_constant=_reject_json_constant,
+        object_pairs_hook=_reject_duplicate_json_keys,
+    )
     _check_json_depth(obj, max_depth=max_depth)
     return obj
 

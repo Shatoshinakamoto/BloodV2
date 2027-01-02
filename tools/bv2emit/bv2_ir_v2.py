@@ -24,6 +24,8 @@ Selective clean-room parity from `anomalyco/blood`:
   - `#14783` (`951093e`): Reject duplicate enum names and duplicate constant names during validation
   - `#14792` (`3014b34`): `wasm32`-safe scalar `f16` binary16 integer compares & NaN checks
   - `#14646` (`b38695c`): `check_no_nul_cstr`, `check_valid_section_id`, and `check_macho_reloc_addr`
+  - `#14912` (`012adf0b`): reject duplicate JSON object keys in `parse_bv2_ir_v2_bytes` and `unpack_bv2_ir_v2_bundle`
+  - `#15002` (`a6009670`): `check_macho_name16` rejecting NUL bytes and >16 UTF-8 byte Mach-O section/segment names
 
 Supports:
   - `struct` records (including 0-field unit structs per `#14671`)
@@ -233,6 +235,16 @@ def _reject_non_finite_constant(token: str) -> Any:
     raise ValueError(f"non-finite JSON numeric constant rejected (#14331): {token!r}")
 
 
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """#14912: fail closed on duplicate JSON object keys instead of last-key-wins."""
+    out: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON object key rejected (#14912): {key!r}")
+        out[key] = val
+    return out
+
+
 def _check_raw_binary_header_and_nul(data: bytes) -> bytes:
     """#14678: refuse corrupt/binary headers & NUL bytes, strip single leading UTF-8 BOM."""
     if not data:
@@ -282,7 +294,11 @@ def parse_bv2_ir_v2_bytes(raw: bytes | bytearray | memoryview) -> dict[str, Any]
         raise ValueError(f"invalid UTF-8 in BV2-IR v2 payload (#14678): {exc}") from exc
     text = _check_str_header_and_nul(text, "bv2_ir_v2_bytes", strip_bom=False)
     try:
-        doc = json.loads(text, parse_constant=_reject_non_finite_constant)
+        doc = json.loads(
+            text,
+            parse_constant=_reject_non_finite_constant,
+            object_pairs_hook=_reject_duplicate_json_keys,
+        )
     except json.JSONDecodeError as exc:
         raise ValueError(f"malformed JSON in BV2-IR v2 payload (#14678): {exc}") from exc
     if not isinstance(doc, dict):
@@ -624,6 +640,19 @@ def check_macho_reloc_addr(addr: int) -> int:
     return addr
 
 
+MACHO_NAME16_MAX = 16
+
+
+def check_macho_name16(name: str, label: str = "macho_name") -> str:
+    """#15002: reject NUL bytes, invalid UTF-8, and >16 UTF-8 byte Mach-O section/segment names."""
+    checked = check_no_nul_cstr(name, label)
+    if len(checked.encode("utf-8")) > MACHO_NAME16_MAX:
+        raise ValueError(
+            f"{label} exceeds Mach-O {MACHO_NAME16_MAX}-byte name limit (#15002): {checked!r}"
+        )
+    return checked
+
+
 def _check_f16_bits(bits: int, label: str) -> int:
     if isinstance(bits, bool) or not isinstance(bits, int) or not (0 <= bits <= 0xFFFF):
         raise ValueError(f"{label} must be 16-bit integer 0..0xFFFF (#14792), got {bits!r}")
@@ -705,7 +734,11 @@ def unpack_bv2_ir_v2_bundle(
         raw = _check_raw_binary_header_and_nul(raw)
         try:
             text = _check_str_header_and_nul(raw.decode("utf-8", errors="strict"), "bundle", strip_bom=False)
-            obj = json.loads(text, parse_constant=_reject_non_finite_constant)
+            obj = json.loads(
+                text,
+                parse_constant=_reject_non_finite_constant,
+                object_pairs_hook=_reject_duplicate_json_keys,
+            )
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ValueError(f"corrupt bundle JSON (#14664): {exc}") from exc
     elif isinstance(bundle, str):
@@ -713,7 +746,11 @@ def unpack_bv2_ir_v2_bundle(
         if len(text.encode("utf-8")) > MAX_BUNDLE_BYTES:
             raise ValueError("bundle string size out of bounds (#14664)")
         try:
-            obj = json.loads(text, parse_constant=_reject_non_finite_constant)
+            obj = json.loads(
+                text,
+                parse_constant=_reject_non_finite_constant,
+                object_pairs_hook=_reject_duplicate_json_keys,
+            )
         except json.JSONDecodeError as exc:
             raise ValueError(f"corrupt bundle JSON (#14664): {exc}") from exc
     else:

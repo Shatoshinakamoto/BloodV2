@@ -27,6 +27,7 @@ import argparse
 import difflib
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -303,10 +304,49 @@ def check_status(workspace_dir: Path) -> dict[str, Any]:
     }
 
 
+_ASCII_FOLD_TABLE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def host_path_case_folds() -> bool:
+    """Return True on hosts whose default filesystem folds ASCII path case (#15047)."""
+    return os.name == "nt" or sys.platform == "darwin"
+
+
+def _normalize_rel_key(rel: str, *, case_fold: bool) -> str:
+    segs = [s for s in rel.replace("\\", "/").split("/") if s and s != "."]
+    norm = "/".join(segs)
+    return norm.translate(_ASCII_FOLD_TABLE) if case_fold else norm
+
+
+def check_export_collisions(export_map: dict[str, str], *, case_fold: bool | None = None) -> None:
+    """Reject duplicate or ASCII case-folded output collisions across `exports/` and `generated/` (#15047)."""
+    fold = host_path_case_folds() if case_fold is None else case_fold
+    seen_exports: dict[str, str] = {}
+    seen_generated: dict[str, str] = {}
+    for bv2_rel, out_rel in sorted(export_map.items()):
+        workspace_setup.check_manifest_rel_path(bv2_rel, "export source path")
+        workspace_setup.check_manifest_rel_path(out_rel, "export target path")
+        exp_key = _normalize_rel_key(out_rel, case_fold=fold)
+        if not exp_key:
+            raise ValueError(f"empty normalized export target path for {bv2_rel!r}: {out_rel!r} (CWE-22)")
+        if exp_key in seen_exports:
+            raise ValueError(
+                f"export target collision: {bv2_rel!r} -> {out_rel!r} collides with {seen_exports[exp_key]!r} (#15047)"
+            )
+        seen_exports[exp_key] = bv2_rel
+        gen_name = exp_key.rsplit("/", 1)[-1]
+        if gen_name in seen_generated:
+            raise ValueError(
+                f"generated basename collision: {bv2_rel!r} -> {out_rel!r} collides with {seen_generated[gen_name]!r} (#15047)"
+            )
+        seen_generated[gen_name] = bv2_rel
+
+
 def build_and_export(workspace_dir: Path, *, apply_to_source: bool = False, run_native_audit: bool = True) -> dict[str, Any]:
     """Audit `.bv2` modules, emit `@generated` native outputs, stage release diff, and optionally apply."""
     ws_root = workspace_dir.resolve()
     manifest = _load_manifest(ws_root)
+    check_export_collisions(manifest["export_map"])
     target_lang = manifest["target_lang"]
     src_repo = Path(manifest["source_repo"])
     prefix = COMMENT_PREFIX[target_lang]

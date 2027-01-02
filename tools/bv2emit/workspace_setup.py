@@ -33,6 +33,12 @@ _BARE_DRIVE_RE = re.compile(r"^[A-Za-z]:\Z")
 _DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 _IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
 _IO_REPARSE_TAG_SYMLINK = 0xA000000C
+_ASCII_FOLD_TABLE = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+_WIN_RESERVED_DEVICES = frozenset({
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+})
 SKIP_DIRS = {
     ".git", "node_modules", "target", ".venv", "venv", "dist", "build",
     "__pycache__", ".next", ".cache", "zig-cache", "zig-out", "_build",
@@ -329,8 +335,27 @@ def has_parent_segment_in(path: str | Path, flavor: str = "posix") -> bool:
         pos = e
 
 
+def is_win_reserved_device_name(segment: str) -> bool:
+    """Return True if a path segment names a Windows reserved DOS device (#14867, #14978)."""
+    stem = segment.split(".", 1)[0].rstrip(" .").translate(_ASCII_FOLD_TABLE)
+    return stem in _WIN_RESERVED_DEVICES
+
+
+def _check_windows_rel_segments(text: str, label: str) -> None:
+    """Reject NTFS streams, trailing dot/space segments, and reserved DOS devices (#14867, #14978, CWE-22)."""
+    for seg in text.replace("\\", "/").split("/"):
+        if not seg or seg == ".":
+            continue
+        if ":" in seg:
+            raise ValueError(f"unsafe NTFS stream/colon in {label}: {text!r} (CWE-22)")
+        if seg.endswith((".", " ")):
+            raise ValueError(f"unsafe trailing dot/space in {label}: {text!r} (CWE-22)")
+        if is_win_reserved_device_name(seg):
+            raise ValueError(f"unsafe Windows reserved device name in {label}: {text!r} (CWE-22)")
+
+
 def check_manifest_rel_path(rel: str | Path, label: str = "manifest path") -> str:
-    """Validate a lexical relative manifest/cache path (#14497, #14695, #14711, CWE-22)."""
+    """Validate a lexical relative manifest/cache path (#14497, #14695, #14711, #14867, #14978, CWE-22)."""
     if not isinstance(rel, (str, Path)):
         raise ValueError(f"invalid {label}: expected path string (CWE-22)")
     text = str(rel)
@@ -342,6 +367,7 @@ def check_manifest_rel_path(rel: str | Path, label: str = "manifest path") -> st
         raise ValueError(f"unsafe rooted/drive {label}: {text!r} (CWE-22)")
     if has_parent_segment_in(text, "windows"):
         raise ValueError(f"unsafe traversal in {label}: {text!r} (CWE-22)")
+    _check_windows_rel_segments(text, label)
     return text
 
 
@@ -378,6 +404,7 @@ def safe_join_path(base: str | Path, *parts: str) -> Path | PurePath:
             raise ValueError(f"unsafe rooted/drive path part: {part!r} (CWE-22)")
         if has_parent_segment_in(part, "windows"):
             raise ValueError(f"unsafe traversal path part: {part!r} (CWE-22)")
+        _check_windows_rel_segments(part, "path part")
         segs = part.replace("\\", "/").split("/")
         out = out.joinpath(*[s for s in segs if s and s != "."])
     return out
