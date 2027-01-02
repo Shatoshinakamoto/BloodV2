@@ -697,10 +697,40 @@ def emit_any(doc: dict[str, Any], lang: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="BloodV2 BV2-IR v1 polyglot emitter (v0.2)")
-    ap.add_argument("input", type=Path)
-    ap.add_argument("--lang", choices=LANGS, required=True)
-    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("input", type=Path, nargs="?")
+    ap.add_argument("--lang", choices=LANGS)
+    ap.add_argument("--out", type=Path)
+    ap.add_argument(
+        "--upstream-n11-audit",
+        action="store_true",
+        help="Print JSON classification ledger and guard summary for Wave N11 (anomalyco/blood c60f6ee..cdfa1fa).",
+    )
+    ap.add_argument(
+        "--verify-micro-seal",
+        type=Path,
+        metavar="PATH",
+        help="Verify NXH-W12-01 nexus-micro (<= 3 MiB binary cap) and .Net-seal symbol policy on a binary or symbols file.",
+    )
     args = ap.parse_args()
+
+    mode_flags = sum((bool(args.upstream_n11_audit), args.verify_micro_seal is not None))
+    if mode_flags > 1:
+        ap.error("--upstream-n11-audit and --verify-micro-seal are mutually exclusive")
+    if mode_flags == 1:
+        if args.input is not None or args.lang is not None or args.out is not None:
+            ap.error("audit/seal flags cannot be combined with input, --lang, or --out")
+        import upstream_sync_n11
+
+        if args.upstream_n11_audit:
+            print(json.dumps(upstream_sync_n11.get_audit_summary(), indent=2, sort_keys=True))
+            return 0
+        res = upstream_sync_n11.verify_micro_seal(args.verify_micro_seal)
+        print(json.dumps(res, indent=2, sort_keys=True))
+        return 0 if res["ok"] else 1
+
+    if args.input is None or args.lang is None or args.out is None:
+        ap.error("input, --lang, and --out are required unless an audit/seal flag is provided")
+
     if args.input.suffix == ".bv2":
         from bv2parse import parse_bv2
 
